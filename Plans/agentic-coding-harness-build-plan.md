@@ -1,8 +1,8 @@
 # Agentic Coding Harness — Build Plan
 
-> **Status:** Living plan — Phase 0 complete (all decisions confirmed 2026-12-15); **Phases 1–4 implemented** (Rust foundation, config, sessions; Ollama native + OpenAI clients; session resume context, task workspaces, promotion, clean, project locks; role policies and instruction loading).
+> **Status:** Living plan — Phase 0 complete (all decisions confirmed 2026-12-15); **Phases 1–5 implemented** (Rust foundation, config, sessions; Ollama native + OpenAI clients; session resume context, task workspaces, promotion, clean, project locks; role policies and instruction loading; permission policy gate and MCP client).
 > **Last updated:** 2026-12-15
-> **Current phase:** Phase 4 done → next is Phase 5 (tool permissions and MCP). Detailed evidence and rationale: `Plans/phase-0-decisions.md`; raw endpoint probes: `probes/results/`; phase summaries in §10.
+> **Current phase:** Phase 5 done → next is Phase 6 (Coder, Manager, and verification). Detailed evidence and rationale: `Plans/phase-0-decisions.md`; raw endpoint probes: `probes/results/`; phase summaries in §10.
 > **Purpose:** Evolve this plan as decisions are made. Items labelled **Proposed** are recommendations, not confirmed requirements.
 
 ## 1. Project goal
@@ -272,11 +272,18 @@ One active Coder per session at a time (confirmed V1 simplification).
 - ✅ CLI: `harness roles` (per-role capabilities, configured vs effective tools, instruction sources) and `harness roles show <role> [--project DIR]` (assembled system prompt).
 - ✅ Tests: 7 unit tests in `roles.rs` (Planner/Manager/Coder boundaries, `Plans/`-only writes, allowlist cannot widen, precedence order, capability block) + 2 CLI tests. Planner cannot build (`bash`/`run_check` denied), code-edit (`write`/`edit` denied), or spawn (`delegate_coder` denied).
 
-### Phase 5 — tool permissions and MCP
+### Phase 5 — tool permissions and MCP — DONE
 
-- Implement Auto approval, Ask first, and Non-destructive modes through the runtime policy gate, including the classification table and `A` target keys.
-- Add approval persistence behavior and apply the policy to MCP tools.
-- Test denied, allowed, timeout, cancellation, and destructive-action cases.
+- ✅ `src/policy.rs` — runtime policy gate (`Policy::check`): every built-in or MCP call is evaluated **before** execution against role capability (hard limit), hard boundaries, the §6 classification table, and session-local `A` approvals. Modes only decide whether a prompt is shown.
+  - Shell classifier (`classify_shell`): read-only utilities → `ShellReadOnly`; `sed -i`/mutating forms → `Shell`; git read verbs → `ReadOnly`; git local writes → `WorkspaceGitWrite`; network/package installs → `External`; `git push` → `ExternalDestructive`; `rm -rf /`, `sudo`, `chmod/chown`, `systemctl`, `kill`, `dd/mkfs` → `Destructive`; `git reset/clean/stash/restore/checkout -- . /branch -D` → `ForbiddenGit`. Chained lines take the worst segment.
+  - Decisions: `Allow` / `Ask { class, target_key, can_always }` / `Deny { class, reason }`. Hard denies in **all** modes: out-of-bounds writes (Coder outside its workspace, Planner outside `Plans/`, Manager any write), forbidden git, destructive system ops, role capability violations. `A` is never offered for rows 10/13/14/15 (`Decide::Ask.can_always = false`; `persist_always` refuses).
+  - `A` target keys: file edit → exact project-relative path; shell → whitespace-normalized command; check → check name; network → host (incl. non-default port); MCP → `server/tool`; promotion → exact path. Persisted session-locally in `approvals.json` via `Policy::with_session_store` (a new session starts without them).
+  - `apply_answer` handles `y` (once), `n`, `a` (persist when allowed); `tool_def(tool)` provides JSON-schema tool definitions for every built-in tool.
+- ✅ `src/mcp.rs` — `~/.harness/mcp/servers.json` (`mcpServers` / `servers`, stdio `command/args/env`, `url` reported as unsupported in V1, `timeout_seconds`, per-tool `tools` classification map). Stdio JSON-RPC 2.0 client: `initialize`/`notifications/initialized`, `tools/list`, `tools/call` with timeout + cancellation (`CancelFlag` checked every 50 ms), JSON-RPC error surfacing, `drop` kills the server. Classification: config override → `annotations.readOnlyHint` → undeclared (ask in every mode). Wire names `mcp__<server>__<tool>`. `discover_all` collects tools + per-server errors.
+- ✅ MCP tools go through the same gate: `Policy::check` handles `mcp_server`/`mcp_tool`/`mcp_class` — undeclared or `write` asks in every mode, declared `read_only` auto in Auto/Non-destructive (ask in Ask first), Planner limited to `read_only` MCP tools, `A` keyed `mcp:<server>/<tool>` + `server/tool`.
+- ✅ `src/cancel.rs` — shared cancellation flag for model waits / tool calls / checks.
+- ✅ CLI: `harness mcp list [--discover]`.
+- ✅ Tests: 13 policy unit tests (classification rows, modes, `A` scoping/persistence, MCP classification, hard denies) + 7 MCP unit tests (config parsing/redaction, stdio handshake/list/call, timeout, cancellation, wire names) + 1 CLI test → **198 total** (146 lib, 2 main, 28 CLI, 22 mock).
 
 ### Phase 6 — Coder, Manager, and verification
 
@@ -311,4 +318,4 @@ One active Coder per session at a time (confirmed V1 simplification).
 
 ## 12. Current next step
 
-Phases 0–4 are complete. Start **Phase 5 — tool permissions and MCP**: implement Auto approval, Ask first, and Non-destructive modes through the runtime policy gate, including the classification table and `A` target keys; add approval persistence behavior and apply the policy to MCP tools; test denied, allowed, timeout, cancellation, and destructive-action cases.
+Phases 0–5 are complete. Start **Phase 6 — Coder, Manager, and verification**: scoped Coder tasks in isolated workspaces; Manager delegation, evidence-based verification (`verify_diff`, `run_check`, `list_checks`) and focused repair requests; test that Manager cannot edit and that Coder cannot spawn or escape the workspace.
