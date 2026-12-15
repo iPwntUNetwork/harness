@@ -592,3 +592,423 @@ fn chat_demo_tool_sends_tools_and_prints_tool_call() {
     fs::remove_dir_all(&home).ok();
     fs::remove_dir_all(&proj).ok();
 }
+
+// ---------------------------------------------------------------------------
+// Phase 3: sessions resume context, task workspaces, promotion, clean, locks
+// ---------------------------------------------------------------------------
+
+fn run_stdin(home: &Path, cwd: &Path, args: &[&str], input: &str) -> Output {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut child = Command::new(bin())
+        .args(args)
+        .current_dir(cwd)
+        .env("HARNESS_HOME", home)
+        .env_remove("HARNESS_LOG")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn harness");
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    child.wait_with_output().expect("wait harness")
+}
+
+fn git(cwd: &Path, args: &[&str]) {
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(cwd)
+        .output()
+        .expect("run git");
+    assert!(
+        out.status.success(),
+        "git {:?} failed: {} {}",
+        args,
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+fn git_project(tag: &str) -> PathBuf {
+    let dir = project_dir(tag);
+    git(&dir, &["init", "-q", "."]);
+    git(&dir, &["config", "user.email", "t@example.test"]);
+    git(&dir, &["config", "user.name", "test"]);
+    fs::write(dir.join("a.txt"), "a1\n").unwrap();
+    fs::write(dir.join("b.txt"), "b1\n").unwrap();
+    fs::create_dir_all(dir.join("sub")).unwrap();
+    fs::write(dir.join("sub/s.txt"), "s1\n").unwrap();
+    git(&dir, &["add", "-A"]);
+    git(&dir, &["commit", "-qm", "init"]);
+    dir
+}
+
+#[test]
+fn session_resume_cross_directory_requires_explicit_yes() {
+    let home = fresh_home("p3-crossdir");
+    let proj = project_dir("p3-crossdir");
+    let other = project_dir("p3-crossdir-other");
+    assert!(run(&home, &proj, &["init"]).status.success());
+    assert!(run(&home, &proj, &["session", "new"]).status.success());
+
+    // No confirmation (stdin closed): refused, nothing redirected.
+    let out = run(&home, &other, &["--session", "1"]);
+    assert!(!out.status.success());
+    let e = stderr(&out);
+    assert!(e.contains("different project root"), "{e}");
+    let so = stdout(&out);
+    assert!(so.contains("recorded:"), "{so}");
+    assert!(so.contains("current:"), "{so}");
+
+    // Explicit `y`: opens, keeps the recorded project root, records last_cwd.
+    let out = run_stdin(&home, &other, &["--session", "1"], "y\n");
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    let so = stdout(&out);
+    assert!(so.contains("project_root:"), "{so}");
+    assert!(so.contains(&fs::canonicalize(&proj).unwrap().display().to_string()), "{so}");
+    assert!(so.contains("last activity:"), "{so}");
+    let meta = fs::read_to_string(home.join("sessions/1/meta.json")).unwrap();
+    let meta: harness::json::Json = harness::json::parse(&meta).unwrap();
+    assert_eq!(
+        meta.get("project_root").unwrap().as_str(),
+        Some(fs::canonicalize(&proj).unwrap().display().to_string().as_str())
+    );
+    assert_eq!(
+        meta.get("last_cwd").unwrap().as_str(),
+        Some(fs::canonicalize(&other).unwrap().display().to_string().as_str())
+    );
+    let events = fs::read_to_string(home.join("sessions/1/events.jsonl")).unwrap();
+    assert!(events.contains("session_opened_from_other_dir"), "{events}");
+    assert!(events.contains("session_resumed"), "{events}");
+    fs::remove_dir_all(&home).ok();
+    fs::remove_dir_all(&proj).ok();
+    fs::remove_dir_all(&other).ok();
+}
+
+#[test]
+fn workspace_create_on_dirty_git_project_keeps_original_untouched() {
+    let home = fresh_home("p3-gitws");
+    let proj = git_project("p3-gitws");
+    // Dirty state: modified tracked file, deleted tracked file, untracked file.
+    fs::write(proj.join("a.txt"), "a2-user-edit\n").unwrap();
+    fs::remove_file(proj.join("b.txt")).unwrap();
+    fs::write(proj.join("sub/u.txt"), "u1\n").unwrap();
+    assert!(run(&home, &proj, &["init"]).status.success());
+    assert!(run(&home, &proj, &["session", "new"]).status.success());
+
+    let out = run(&home, &proj, &["workspace", "create", "--session", "1", "--task", "t1"]);
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    let so = stdout(&out);
+    assert!(so.contains("kind: git-worktree"), "{so}");
+    assert!(so.contains("original project was not modified"), "{so}");
+
+    let ws = home.join("workspaces/1/t1/repo");
+    // Overlay: dirty tracked modification, deletion, untracked file are all present.
+    assert_eq!(fs::read_to_string(ws.join("a.txt")).unwrap(), "a2-user-edit\n");
+    assert!(!ws.join("b.txt").exists());
+    assert_eq!(fs::read_to_string(ws.join("sub/u.txt")).unwrap(), "u1\n");
+    assert_eq!(fs::read_to_string(ws.join("sub/s.txt")).unwrap(), "s1\n");
+    // The original project is untouched by workspace creation.
+    assert_eq!(fs::read_to_string(proj.join("a.txt")).unwrap(), "a2-user-edit\n");
+    assert!(!proj.join("b.txt").exists());
+    // A fresh workspace has no task changes (dirty state is the baseline).
+    let out = run(&home, &proj, &["workspace", "changes", "--session", "1", "--task", "t1"]);
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    assert!(stdout(&out).contains("no changes yet"), "{}", stdout(&out));
+
+    // Task edits inside the workspace: modify, add, delete.
+    fs::write(ws.join("a.txt"), "a-task\n").unwrap();
+    fs::write(ws.join("new.txt"), "brand new\n").unwrap();
+    fs::remove_file(ws.join("sub/s.txt")).unwrap();
+    fs::write(ws.join("untracked.md"), "task note\n").unwrap();
+    let out = run(&home, &proj, &["workspace", "changes", "--session", "1", "--task", "t1"]);
+    let so = stdout(&out);
+    assert!(so.contains("modified a.txt"), "{so}");
+    assert!(so.contains("added    new.txt"), "{so}");
+    assert!(so.contains("deleted  sub/s.txt"), "{so}");
+    assert!(so.contains("untracked.md"), "{so}");
+    // The pre-existing user edit b.txt deletion is NOT reported as a task change.
+    assert!(!so.contains("b.txt"), "{so}");
+    // Workspace is tracked in the session metadata and list.
+    let meta = fs::read_to_string(home.join("sessions/1/meta.json")).unwrap();
+    assert!(meta.contains("workspaces/1/t1"), "{meta}");
+    let out = run(&home, &proj, &["workspace", "list"]);
+    assert!(stdout(&out).contains("t1"), "{}", stdout(&out));
+
+    let out = run(&home, &proj, &["workspace", "show", "--session", "1", "--task", "t1"]);
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    let so = stdout(&out);
+    assert!(so.contains("git-worktree"), "{so}");
+    assert!(so.contains("baseline:"), "{so}");
+    assert!(so.contains("changes vs baseline: 4"), "{so}");
+
+    fs::remove_dir_all(&home).ok();
+    fs::remove_dir_all(&proj).ok();
+}
+
+#[test]
+fn workspace_promote_applies_selected_changes_with_backup() {
+    let home = fresh_home("p3-promote");
+    let proj = git_project("p3-promote");
+    assert!(run(&home, &proj, &["init"]).status.success());
+    assert!(run(&home, &proj, &["session", "new"]).status.success());
+    assert!(
+        run(&home, &proj, &["workspace", "create", "--session", "1", "--task", "t1"])
+            .status
+            .success()
+    );
+    let ws = home.join("workspaces/1/t1/repo");
+    fs::write(ws.join("a.txt"), "a-task\n").unwrap();
+    fs::write(ws.join("new.txt"), "added\n").unwrap();
+    fs::remove_file(ws.join("b.txt")).unwrap();
+
+    // Interactive prompt: answer y to a.txt, n to new.txt, n to the deletion.
+    let out = run_stdin(
+        &home,
+        &proj,
+        &["workspace", "promote", "--session", "1", "--task", "t1"],
+        "y\nn\nn\n",
+    );
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    let so = stdout(&out);
+    assert!(so.contains("promoted 1 file(s)"), "{so}");
+    assert_eq!(fs::read_to_string(proj.join("a.txt")).unwrap(), "a-task\n");
+    assert!(!proj.join("new.txt").exists());
+    assert!(proj.join("b.txt").exists());
+    // Backup of the overwritten original exists.
+    assert_eq!(
+        fs::read_to_string(home.join("workspaces/1/t1/backup/1/a.txt")).unwrap(),
+        "a1\n"
+    );
+
+    // Promote the rest with --all; deletion is applied too.
+    let out = run(&home, &proj, &["workspace", "promote", "--session", "1", "--task", "t1", "--all"]);
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    assert_eq!(fs::read_to_string(proj.join("new.txt")).unwrap(), "added\n");
+    assert!(!proj.join("b.txt").exists());
+
+    // Idempotent: the baseline advanced with the promotion, so a second --all
+    // sees no remaining task changes and promotes nothing.
+    let out = run(&home, &proj, &["workspace", "promote", "--session", "1", "--task", "t1", "--all"]);
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    assert!(stdout(&out).contains("no task changes to promote"), "{}", stdout(&out));
+    // A later task edit to the same file diffs against the promoted baseline
+    // (no spurious conflict).
+    let out = run(&home, &proj, &["workspace", "changes", "--session", "1", "--task", "t1"]);
+    assert!(stdout(&out).contains("no changes yet"), "{}", stdout(&out));
+
+    // --file selects one file; unsafe paths are refused.
+    fs::write(ws.join("a.txt"), "a-task-2\n").unwrap();
+    let out = run(
+        &home,
+        &proj,
+        &["workspace", "promote", "--session", "1", "--task", "t1", "--file", "a.txt", "--yes"],
+    );
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    assert_eq!(fs::read_to_string(proj.join("a.txt")).unwrap(), "a-task-2\n");
+    let out = run(
+        &home,
+        &proj,
+        &["workspace", "promote", "--session", "1", "--task", "t1", "--file", "../evil", "--yes"],
+    );
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("unsafe path"), "{}", stderr(&out));
+    fs::remove_dir_all(&home).ok();
+    fs::remove_dir_all(&proj).ok();
+}
+
+#[test]
+fn workspace_promote_never_clobbers_conflicting_user_changes() {
+    let home = fresh_home("p3-conflict");
+    let proj = git_project("p3-conflict");
+    assert!(run(&home, &proj, &["init"]).status.success());
+    assert!(run(&home, &proj, &["session", "new"]).status.success());
+    assert!(
+        run(&home, &proj, &["workspace", "create", "--session", "1", "--task", "t1"])
+            .status
+            .success()
+    );
+    let ws = home.join("workspaces/1/t1/repo");
+    fs::write(ws.join("a.txt"), "task-a\n").unwrap();
+    fs::write(ws.join("c.txt"), "task-c\n").unwrap();
+    // User edits a.txt in the project after the baseline was taken.
+    fs::write(proj.join("a.txt"), "user-later\n").unwrap();
+
+    let out = run(&home, &proj, &["workspace", "promote", "--session", "1", "--task", "t1", "--all"]);
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    let so = stdout(&out);
+    assert!(so.contains("CONFLICT"), "{so}");
+    assert!(so.contains("promoted 1 file(s)"), "{so}");
+    // Conflict is never overwritten.
+    assert_eq!(fs::read_to_string(proj.join("a.txt")).unwrap(), "user-later\n");
+    // Non-conflicting file was applied.
+    assert_eq!(fs::read_to_string(proj.join("c.txt")).unwrap(), "task-c\n");
+    // --file on a conflicted path also refuses to clobber.
+    let out = run(
+        &home,
+        &proj,
+        &["workspace", "promote", "--session", "1", "--task", "t1", "--file", "a.txt", "--yes"],
+    );
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    assert_eq!(fs::read_to_string(proj.join("a.txt")).unwrap(), "user-later\n");
+    fs::remove_dir_all(&home).ok();
+    fs::remove_dir_all(&proj).ok();
+}
+
+#[test]
+fn workspace_non_git_copy_cap_refusal_and_in_place_opt_in() {
+    let home = fresh_home("p3-plain");
+    let proj = project_dir("p3-plain");
+    fs::create_dir_all(proj.join("sub")).unwrap();
+    fs::write(proj.join("a.txt"), "plain1\n").unwrap();
+    fs::write(proj.join("sub/b.txt"), "plain2\n").unwrap();
+    assert!(run(&home, &proj, &["init"]).status.success());
+    assert!(run(&home, &proj, &["session", "new"]).status.success());
+
+    // Normal non-Git copy works.
+    let out = run(&home, &proj, &["workspace", "create", "--session", "1", "--task", "copy1"]);
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    assert!(stdout(&out).contains("kind: non-git-copy"), "{}", stdout(&out));
+    let ws = home.join("workspaces/1/copy1/repo");
+    assert_eq!(fs::read_to_string(ws.join("a.txt")).unwrap(), "plain1\n");
+    fs::write(ws.join("a.txt"), "task-edit\n").unwrap();
+    fs::write(ws.join("added.txt"), "new\n").unwrap();
+    fs::remove_file(ws.join("sub/b.txt")).unwrap();
+    let out = run(&home, &proj, &["workspace", "changes", "--session", "1", "--task", "copy1"]);
+    let so = stdout(&out);
+    assert!(so.contains("modified a.txt"), "{so}");
+    assert!(so.contains("added    added.txt"), "{so}");
+    assert!(so.contains("deleted  sub/b.txt"), "{so}");
+    // Original untouched by task edits inside the copy.
+    assert_eq!(fs::read_to_string(proj.join("a.txt")).unwrap(), "plain1\n");
+
+    // Lower the cap in config: creation is refused, nothing is copied, and the
+    // error offers an explicit in-place opt-in or abort.
+    let cfg_path = home.join("config.toml");
+    let cfg = fs::read_to_string(&cfg_path).unwrap();
+    let cfg = cfg.replace(
+        "non_git_max_bytes = 2147483648",
+        "non_git_max_bytes = 1",
+    );
+    assert!(cfg.contains("non_git_max_bytes = 1"), "{cfg}");
+    fs::write(&cfg_path, cfg).unwrap();
+    let out = run(&home, &proj, &["workspace", "create", "--session", "1", "--task", "toobig"]);
+    assert!(!out.status.success());
+    let e = stderr(&out);
+    assert!(e.contains("exceeds the limit"), "{e}");
+    assert!(e.contains("--in-place"), "{e}");
+    assert!(!home.join("workspaces/1/toobig").exists(), "refused creation must not leave a task dir");
+
+    // Explicit in-place opt-in: record created, promotion is a no-op, and
+    // in-place is refused on Git projects.
+    let out = run(
+        &home,
+        &proj,
+        &["workspace", "create", "--session", "1", "--task", "inplace", "--in-place"],
+    );
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    assert!(stdout(&out).contains("in-place mode"), "{}", stdout(&out));
+    let out = run(&home, &proj, &["workspace", "promote", "--session", "1", "--task", "inplace"]);
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    assert!(stdout(&out).contains("nothing to promote"), "{}", stdout(&out));
+
+    fs::remove_dir_all(&home).ok();
+    fs::remove_dir_all(&proj).ok();
+}
+
+#[test]
+fn clean_asks_for_confirmation_and_prunes_workspaces_only() {
+    let home = fresh_home("p3-clean");
+    let proj = git_project("p3-clean");
+    assert!(run(&home, &proj, &["init"]).status.success());
+    assert!(run(&home, &proj, &["session", "new"]).status.success());
+    for task in ["t1", "t2"] {
+        assert!(
+            run(&home, &proj, &["workspace", "create", "--session", "1", "--task", task])
+                .status
+                .success()
+        );
+    }
+    // Answer n: nothing removed.
+    let out = run_stdin(&home, &proj, &["clean"], "n\n");
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    assert!(stdout(&out).contains("aborted"), "{}", stdout(&out));
+    assert!(home.join("workspaces/1/t1/repo").exists());
+    assert!(home.join("workspaces/1/t2/repo").exists());
+
+    // Answer y: both removed; project files untouched and git worktrees pruned.
+    let out = run_stdin(&home, &proj, &["clean"], "y\n");
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    assert!(stdout(&out).contains("removed 2 task workspace(s)"), "{}", stdout(&out));
+    assert!(!home.join("workspaces/1/t1").exists());
+    assert!(!home.join("workspaces/1/t2").exists());
+    assert_eq!(fs::read_to_string(proj.join("a.txt")).unwrap(), "a1\n");
+    let out = Command::new("git")
+        .args(["worktree", "list"])
+        .current_dir(&proj)
+        .output()
+        .unwrap();
+    let list = String::from_utf8_lossy(&out.stdout);
+    assert!(!list.contains("t1") && !list.contains("t2"), "{list}");
+    let meta = fs::read_to_string(home.join("sessions/1/meta.json")).unwrap();
+    assert!(!meta.contains("workspaces/1/t1"), "{meta}");
+    // Empty state message.
+    let out = run(&home, &proj, &["clean", "--yes"]);
+    assert!(stdout(&out).contains("nothing to clean"), "{}", stdout(&out));
+    fs::remove_dir_all(&home).ok();
+    fs::remove_dir_all(&proj).ok();
+}
+
+#[test]
+fn project_lock_warns_and_requires_confirmation_when_held_by_live_session() {
+    let home = fresh_home("p3-lock");
+    let proj = project_dir("p3-lock");
+    assert!(run(&home, &proj, &["init"]).status.success());
+    assert!(run(&home, &proj, &["session", "new"]).status.success());
+    let canon = fs::canonicalize(&proj).unwrap().display().to_string();
+    // Compute the lock file name the same way as the locks module (sha256 of
+    // the canonical project root, first 16 hex chars).
+    let digest = harness::sha256::sha256_hex(canon.as_bytes());
+    let lock_path = home.join("locks").join(format!("{}.lock", &digest[..16]));
+    // A live process that is not us: the test process itself.
+    let live_pid = std::process::id();
+    fs::write(
+        &lock_path,
+        format!(
+            "{{\"session\": 99, \"pid\": {live_pid}, \"started_at\": 1, \"project_root\": \"{canon}\"}}"
+        ),
+    )
+    .unwrap();
+
+    // No confirmation: warns and refuses to open the second session.
+    let out = run(&home, &proj, &["--session", "1"]);
+    assert!(!out.status.success());
+    let e = stderr(&out);
+    assert!(e.contains("another session is open on this project"), "{e}");
+    assert!(e.contains("session 99"), "{e}");
+    assert!(e.contains("refusing to open a second session"), "{e}");
+
+    // Explicit yes: takes over the lock and opens.
+    let out = run_stdin(&home, &proj, &["--session", "1"], "y\n");
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    assert!(stdout(&out).contains("session 1"), "{}", stdout(&out));
+
+    // Stale lock (dead pid): silently taken over, no prompt needed.
+    fs::write(
+        &lock_path,
+        format!(
+            "{{\"session\": 98, \"pid\": 4000000, \"started_at\": 1, \"project_root\": \"{canon}\"}}"
+        ),
+    )
+    .unwrap();
+    let out = run(&home, &proj, &["--session", "1"]);
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    assert!(!stderr(&out).contains("another session is open"), "{}", stderr(&out));
+    fs::remove_dir_all(&home).ok();
+    fs::remove_dir_all(&proj).ok();
+}

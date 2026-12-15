@@ -9,15 +9,16 @@ Terminal-first agentic coding harness in Rust (Planner / Manager / Coder) for re
 | 0 — product and safety contract | ✅ complete (`Plans/phase-0-decisions.md`, endpoint verified in `probes/`) |
 | 1 — Rust foundation and persistent config | ✅ implemented: config, env expansion, redaction, logging, `~/.harness` layout, numbered sessions |
 | 2 — Ollama clients | ✅ implemented: native `/api/chat` + OpenAI `/v1/chat/completions` clients, streaming, tool calls, thinking stripping, error mapping, timeouts, cancellation, retries, discovery, `harness chat` |
-| 3+ — workspace isolation, roles, permissions, MCP, modes, packaging | planned (`Plans/agentic-coding-harness-build-plan.md`) |
+| 3 — sessions and workspace isolation | ✅ implemented: resume context, Git worktree + dirty/untracked overlay, non-Git copy cap + in-place opt-in, baseline/conflict detection, promotion with backup, `harness clean`, project lock |
+| 4+ — roles, permissions, MCP, modes, packaging | planned (`Plans/agentic-coding-harness-build-plan.md`) |
 
-No orchestration, workspace isolation, tool execution, or interactive loop exists yet — `harness chat` is the Phase 2 model-client smoke path.
+No orchestration, tool execution, or interactive loop exists yet — `harness chat` is the model-client smoke path, and `harness workspace …` is the Phase 3 workspace CLI.
 
 ## Build
 
 ```sh
 cargo build --release      # -> target/release/harness
-cargo test                 # 130 tests, std-only (no external crates)
+cargo test                 # 171 tests, std-only (no external crates)
 ```
 
 The crate has **no external dependencies** — std only. Model calls are executed by spawning the system **`curl`** binary (headers pass through a `0600` temp config file, never argv, so API keys do not appear in the process list). Minimum supported Rust is 1.63 (Debian 12's `rustc`); built and tested with 1.99.
@@ -26,15 +27,27 @@ The mock-server integration tests (`tests/ollama_mock.rs`, `tests/cli.rs` chat t
 
 > Sandbox note: this repo's dev sandbox cannot reach `static.rust-lang.org` or `crates.io`. `scripts/bootstrap-rust.sh` installs a Rust 1.99 toolchain from the npm registry (`@toolchain-bin/*` packages of the official rust-installer artifacts). This is a development-sandbox workaround only; on a normal Debian machine use `rustup` or distro packages.
 
-## CLI (Phases 1–2)
+## CLI (Phases 1–3)
 
 ```text
-harness [--mode auto|ask|non-destructive] [--session N] [--goal TEXT]
+harness [--mode auto|ask|non-destructive] [--session N] [--goal TEXT] [--yes]
 harness init                    Create ~/.harness (idempotent; files 0600, dirs 0700)
 harness config check            Validate config.toml; print summary (secrets redacted)
 harness session new             Create a numbered session for the current directory
 harness session list            List saved sessions
 harness session show N          Show session metadata and recent events
+harness workspace create --session N --task NAME [--in-place]
+                                Create an isolated task workspace (Git worktree +
+                                dirty/untracked overlay, or non-Git copy; refuses
+                                over 2 GB / 50k files and offers --in-place or abort)
+harness workspace list [--session N]
+harness workspace show --session N --task NAME
+harness workspace changes --session N --task NAME
+harness workspace promote --session N --task NAME [--all | --file PATH]... [--yes]
+                                Apply task changes to the project (conflicts are
+                                listed and never clobbered; originals backed up)
+harness clean [--session N] [--yes]
+                                Prune task workspaces (asks for confirmation)
 harness chat <role> <message> [--system TEXT] [--no-stream] [--json]
                                 [--demo-tool] [--max-retries N]
                                 Send a prompt to an agent's model (streamed by default)
@@ -43,7 +56,21 @@ harness version
 
 Environment: `HARNESS_HOME` overrides `~/.harness`; `HARNESS_LOG=error|warn|info|debug|trace` (JSON log lines on stderr).
 
-`--session N` refuses to open a session from a different directory (prints both project roots); an existing session's `--mode` change is session-local and never touches global config.
+`--session N` from a different directory prints both project roots and requires an explicit `y` (`--yes` skips the prompt; stdin closed/answered `n` → refusal, non-zero exit, no new session, the recorded project root is kept). An existing session's `--mode` change is session-local and never touches global config.
+
+`harness clean` lists the task workspaces and requires confirmation (`y`); it removes only `~/.harness/workspaces/...` (unregistering Git worktrees) and never touches the user's project files.
+
+## Sessions and task workspaces (Phase 3)
+
+- **Sessions**: numbered per `~/.harness/sessions/<n>/` (`meta.json`, `events.jsonl`, `approvals.json`). Resume context: `last_cwd`, `last_opened_at`, retained `workspaces[]`, `baseline` snapshot, pending session-local approvals — shown when a session is opened.
+- **Task workspace** `~/.harness/workspaces/<session>/<task>/`:
+  - Git project → `git worktree add --detach` (`repo/`) with the user's exact staged index copied over, modified/untracked files overlaid and deleted ones removed; verified by comparing `git status --porcelain -z -uall` against the original. The original project is never stashed/cleaned/reset/checked out.
+  - Non-Git project → full symlink-preserving copy; over the cap (`[limits] non_git_max_bytes` 2 GB / `non_git_max_files` 50 000) creation is refused with nothing copied and you must choose `--in-place` (session-scoped edits in the project root; promotion is a no-op; refused for Git projects) or abort.
+  - `baseline.json` records SHA-256 content hashes at creation; **task changes** are computed against the baseline, so pre-existing dirty/untracked project state is never mistaken for agent work.
+- **Promotion**: `workspace promote` lists changes with `+added/-deleted` stats and conflicts. Files whose original changed since the baseline are **conflicts** and are never overwritten; `--all`/`--yes` applies non-conflicting files, `--file PATH` selects exact paths (`..`/absolute refused), otherwise an interactive `y/N/a` prompt runs per file. Overwritten originals are backed up under `<task>/backup/<n>/`; after a successful apply the baseline advances for the applied files (promotion is idempotent, later edits diff cleanly).
+- **Retention / clean**: workspaces are kept until `harness clean` (confirmation required).
+- **Project lock**: `~/.harness/locks/<sha256(canonical-root)[..16]>.lock`; a live session on the same project triggers a warning and requires confirmation before a second session opens; stale (dead pid/corrupt) locks are taken over silently; released when the process exits.
+- **Subprocess helper** (`src/proc.rs`): timeouts kill the whole process group (`setsid` + `kill(-pgid, SIGKILL)`), so grandchildren cannot hang the harness.
 
 ## Configuration (`~/.harness/config.toml`)
 

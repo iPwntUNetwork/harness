@@ -9,11 +9,15 @@ pub mod envfile;
 pub mod error;
 pub mod http;
 pub mod json;
+pub mod locks;
 pub mod log;
 pub mod paths;
+pub mod proc;
 pub mod redact;
 pub mod session;
+pub mod sha256;
 pub mod toml;
 pub mod types;
+pub mod workspace;
 
 pub use error::{HarnessError, Result};

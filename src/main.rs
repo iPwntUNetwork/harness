@@ -19,12 +19,15 @@ use harness::config::Config;
 use harness::envfile::{load_env_file, PermPolicy};
 use harness::error::{HarnessError, Result};
 use harness::json::Json;
+use harness::locks;
 use harness::log::Logger;
 use harness::paths::{self, HarnessPaths};
 use harness::redact::Redactor;
 use harness::session::{SessionMeta, SessionStore};
 use harness::toml::EnvLookup;
 use harness::types::{PermissionMode, Role};
+use harness::workspace::{self, CreateOutcome, WorkspaceInfo, WorkspaceKind};
+use std::io::{BufRead, Write};
 use std::process::ExitCode;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -102,6 +105,8 @@ fn run() -> Result<()> {
         "config" => cmd_config(&mut rt, &args[1..]),
         "session" => cmd_session(&mut rt, &args[1..]),
         "chat" => cmd_chat(&mut rt, &args[1..]),
+        "workspace" => cmd_workspace(&mut rt, &args[1..]),
+        "clean" => cmd_clean(&mut rt, &args[1..]),
         first if first.starts_with('-') => cmd_start(&mut rt, &args),
         other => Err(HarnessError::other(format!(
             "unknown command '{other}' (try: harness help)"
@@ -120,6 +125,16 @@ USAGE:
     harness session new             Create a numbered session for the current directory
     harness session list            List saved sessions
     harness session show N          Show session metadata and recent events
+    harness workspace create --session N --task NAME [--in-place] [--yes]
+                                    Create an isolated task workspace (Git worktree +
+                                    dirty overlay, or non-Git copy; refuses over cap)
+    harness workspace list [--session N]     List task workspaces
+    harness workspace show --session N --task NAME   Show a workspace record + baseline
+    harness workspace changes --session N --task NAME  List changes vs the baseline
+    harness workspace promote --session N --task NAME [--all | --file PATH]... [--yes]
+                                    Promote selected task changes into the project
+                                    (conflicts are listed and never clobbered)
+    harness clean [--session N] [--yes]      Prune task workspaces (asks first)
     harness chat <role> <message>   Send a prompt to an agent's model (streamed)
                                     --system TEXT   prepend a system message
                                     --no-stream     use the non-streaming call
@@ -350,6 +365,7 @@ fn cmd_start(rt: &mut Runtime, args: &[String]) -> Result<()> {
     let mut mode: Option<PermissionMode> = None;
     let mut session_id: Option<u32> = None;
     let mut goal: Option<String> = None;
+    let mut yes = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -377,6 +393,10 @@ fn cmd_start(rt: &mut Runtime, args: &[String]) -> Result<()> {
                 goal = Some(v.clone());
                 i += 2;
             }
+            "--yes" => {
+                yes = true;
+                i += 1;
+            }
             other => {
                 return Err(HarnessError::other(format!(
                     "unknown option '{other}' (try: harness help)"
@@ -388,26 +408,45 @@ fn cmd_start(rt: &mut Runtime, args: &[String]) -> Result<()> {
     let cfg = Config::load(&rt.paths.config_file(), &rt.env)?;
     register_config_secrets(&cfg, &mut rt.redactor);
     let store = SessionStore::new(rt.paths.clone(), rt.redactor.clone());
+    let cwd = std::env::current_dir().map_err(|e| HarnessError::io("current_dir", e))?;
+    let cwd_canon = std::fs::canonicalize(&cwd).unwrap_or_else(|_| cwd.clone());
 
     let meta = match session_id {
         Some(id) => {
             let mut m = store.load_meta(id)?;
-            let cwd = std::env::current_dir()
-                .map_err(|e| HarnessError::io("current_dir", e))?;
-            let cwd_canon = std::fs::canonicalize(&cwd).unwrap_or(cwd);
             if cwd_canon.display().to_string() != m.project_root {
-                // Never silently redirect: show both and stop (interactive confirm lands in Phase 3+).
-                return Err(HarnessError::Session(format!(
-                    "session {id} belongs to a different project root:\n  recorded: {}\n  current:  {}\nrun the harness from the recorded directory, or create a new session there",
-                    m.project_root,
-                    cwd_canon.display()
-                )));
+                // `/session <n>` from another directory: show both paths and
+                // require explicit `y`; never silently redirect.
+                println!("session {id} belongs to a different project root:");
+                println!("  recorded: {}", m.project_root);
+                println!("  current:  {}", cwd_canon.display());
+                let ok = if yes { true } else { confirm("open session from here anyway? [y/N] ")? };
+                if !ok {
+                    return Err(HarnessError::Session(format!(
+                        "session {id} belongs to a different project root:\n  recorded: {}\n  current:  {}\nrun the harness from the recorded directory, or create a new session there",
+                        m.project_root,
+                        cwd_canon.display()
+                    )));
+                }
+                // Recorded project root is kept; resume context notes this cwd.
+                store.append_event(
+                    id,
+                    "session_opened_from_other_dir",
+                    Json::obj(vec![
+                        ("cwd", Json::str(&cwd_canon.display().to_string())),
+                        ("project_root", Json::str(&m.project_root)),
+                    ]),
+                )?;
             }
             // Re-apply session-local mode override, if any.
             if let Some(mode) = mode {
                 m.mode = mode;
                 store.write_meta(&m)?;
             }
+            // Project lock: another live session on the same project must be
+            // confirmed explicitly; stale locks are taken over silently.
+            acquire_project_lock(rt, std::path::Path::new(&m.project_root), id, yes)?;
+            m = store.touch_open(id, &cwd)?;
             store.append_event(
                 id,
                 "session_resumed",
@@ -416,9 +455,8 @@ fn cmd_start(rt: &mut Runtime, args: &[String]) -> Result<()> {
             m
         }
         None => {
-            let cwd = std::env::current_dir()
-                .map_err(|e| HarnessError::io("current_dir", e))?;
             let m = store.create(&cwd, mode.unwrap_or(cfg.general.default_mode))?;
+            acquire_project_lock(rt, std::path::Path::new(&m.project_root), m.id, yes)?;
             store.append_event(
                 m.id,
                 "session_created",
@@ -434,9 +472,74 @@ fn cmd_start(rt: &mut Runtime, args: &[String]) -> Result<()> {
         }
     };
 
+    print_session_open_summary(rt, &cfg, &store, &meta);
+    rt.log.info(
+        "cli.start",
+        vec![
+            ("session", Json::uint(meta.id as usize)),
+            ("mode", Json::str(meta.mode.key())),
+        ],
+    );
+    // The CLI process is short-lived: release the lock on exit.
+    let _ = locks::release(&rt.paths, std::path::Path::new(&meta.project_root), meta.id);
+    Ok(())
+}
+
+/// Ask a yes/no question on stdin; only an explicit `y` confirms.
+fn confirm(prompt: &str) -> Result<bool> {
+    print!("{prompt}");
+    let _ = std::io::stdout().flush();
+    let mut line = String::new();
+    std::io::stdin()
+        .lock()
+        .read_line(&mut line)
+        .map_err(|e| HarnessError::io("read confirmation", e))?;
+    let answer = line.trim().to_lowercase();
+    Ok(answer == "y")
+}
+
+/// Acquire the project lock for `session`, confirming with the user when
+/// another live session holds it.
+fn acquire_project_lock(rt: &Runtime, project_root: &std::path::Path, session: u32, yes: bool) -> Result<()> {
+    match locks::inspect(&rt.paths, project_root, session) {
+        locks::LockState::Free | locks::LockState::Stale(_) | locks::LockState::HeldBySelf(_) => {}
+        locks::LockState::HeldByOther(info) => {
+            eprintln!(
+                "warning: another session is open on this project (session {}, pid {}).",
+                info.session, info.pid
+            );
+            let ok = if yes {
+                true
+            } else {
+                confirm(&format!(
+                    "continue anyway and take over the project lock? [y/N] "
+                ))?
+            };
+            if !ok {
+                return Err(HarnessError::Session(format!(
+                    "project is locked by session {} (pid {}); refusing to open a second session (use --yes to confirm)",
+                    info.session, info.pid
+                )));
+            }
+            rt.log.warn(
+                "lock.takeover",
+                vec![
+                    ("session", Json::uint(session as usize)),
+                    ("held_by_session", Json::uint(info.session as usize)),
+                ],
+            );
+        }
+    }
+    locks::acquire(&rt.paths, project_root, session)?;
+    Ok(())
+}
+
+/// Summary shown when a session is opened (resume context, Phase 3).
+fn print_session_open_summary(rt: &Runtime, cfg: &Config, store: &SessionStore, meta: &SessionMeta) {
     println!("harness {VERSION} — session {}", meta.id);
     println!("project_root: {}", meta.project_root);
     println!("mode: {}", meta.mode);
+    println!("status: {}", meta.status);
     for role in Role::ALL {
         let a = cfg.agent(role);
         println!(
@@ -449,15 +552,493 @@ fn cmd_start(rt: &mut Runtime, args: &[String]) -> Result<()> {
     if !meta.overrides.is_empty() {
         println!("session overrides: {}", meta.overrides.len());
     }
+    // Resume context: where the session was last opened from, last activity,
+    // retained task workspaces, pending (session-local) approvals.
+    if let Some(cwd) = &meta.last_cwd {
+        println!("last_cwd: {cwd}");
+    }
+    println!("last activity: {}", format_ts(meta.updated_at));
+    if !meta.workspaces.is_empty() {
+        println!("task workspaces: {}", meta.workspaces.len());
+        for w in &meta.workspaces {
+            let abs = rt.paths.root.join(w);
+            let kind = workspace::read_workspace_info(&abs)
+                .map(|i| i.kind.key().to_string())
+                .unwrap_or_else(|_| "missing".into());
+            println!("  {w} ({kind})");
+        }
+    }
+    match store.load_approvals(meta.id) {
+        Ok(list) if !list.is_empty() => {
+            println!("pending approvals (session-local A): {}", list.len());
+            for a in list.iter().take(10) {
+                println!("  {} {}", a.tool, a.target);
+            }
+        }
+        _ => {}
+    }
     println!("note: the interactive orchestration loop arrives in later phases; this command created/resumed the session record.");
+}
 
+// ---------------------------------------------------------------------------
+// workspace (Phase 3: isolated task workspaces)
+// ---------------------------------------------------------------------------
+
+fn parse_ws_args(args: &[String], flags: &[&str]) -> Result<(Vec<String>, Vec<(String, Option<String>)>)> {
+    let mut positional: Vec<String> = Vec::new();
+    let mut opts: Vec<(String, Option<String>)> = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        let a = &args[i];
+        if a.starts_with("--") {
+            if flags.contains(&a.as_str()) {
+                opts.push((a.clone(), None));
+                i += 1;
+            } else if let Some(v) = args.get(i + 1) {
+                opts.push((a.clone(), Some(v.clone())));
+                i += 2;
+            } else {
+                return Err(HarnessError::other(format!(
+                    "option '{a}' needs a value"
+                )));
+            }
+        } else {
+            positional.push(a.clone());
+            i += 1;
+        }
+    }
+    Ok((positional, opts))
+}
+
+fn opt_value<'a>(opts: &'a [(String, Option<String>)], name: &str) -> Option<&'a str> {
+    opts.iter()
+        .find(|(k, _)| k == name)
+        .and_then(|(_, v)| v.as_deref())
+}
+
+fn opt_all(opts: &[(String, Option<String>)], name: &str) -> Vec<String> {
+    opts.iter()
+        .filter(|(k, _)| k == name)
+        .filter_map(|(_, v)| v.clone())
+        .collect()
+}
+
+fn has_flag(opts: &[(String, Option<String>)], name: &str) -> bool {
+    opts.iter().any(|(k, _)| k == name)
+}
+
+fn cmd_workspace(rt: &mut Runtime, args: &[String]) -> Result<()> {
+    let cfg = Config::load(&rt.paths.config_file(), &rt.env)?;
+    register_config_secrets(&cfg, &mut rt.redactor);
+    let store = SessionStore::new(rt.paths.clone(), rt.redactor.clone());
+    match args.first().map(|s| s.as_str()) {
+        Some("create") => {
+            let (_, opts) = parse_ws_args(&args[1..], WS_FLAGS)?;
+            let session: u32 = opt_value(&opts, "--session")
+                .ok_or_else(|| HarnessError::other("workspace create needs --session N"))?
+                .parse()
+                .map_err(|_| HarnessError::other("--session must be a number"))?;
+            let task = opt_value(&opts, "--task")
+                .ok_or_else(|| HarnessError::other("workspace create needs --task NAME"))?
+                .to_string();
+            let meta = store.load_meta(session)?;
+            let project_root = std::path::PathBuf::from(&meta.project_root);
+            if !project_root.is_dir() {
+                return Err(HarnessError::other(format!(
+                    "session {session} project root no longer exists: {}",
+                    meta.project_root
+                )));
+            }
+            let in_place = has_flag(&opts, "--in-place");
+            if in_place {
+                if workspace::is_git_project(&project_root) {
+                    return Err(HarnessError::other(
+                        "in-place mode is only for non-Git projects; Git projects always use an isolated worktree",
+                    ));
+                }
+                let info = workspace::make_in_place(&rt.paths, session, &task, &project_root)?;
+                finish_workspace_create(rt, &store, &cfg, &info, session)?;
+                return Ok(());
+            }
+            let outcome = workspace::create_workspace(
+                &rt.paths,
+                session,
+                &task,
+                &project_root,
+                cfg.limits.non_git_max_bytes,
+                cfg.limits.non_git_max_files,
+            )?;
+            match outcome {
+                CreateOutcome::Created(info) => {
+                    finish_workspace_create(rt, &store, &cfg, &info, session)?;
+                    Ok(())
+                }
+                CreateOutcome::TooLarge {
+                    bytes,
+                    files,
+                    max_bytes,
+                    max_files,
+                } => {
+                    Err(HarnessError::other(format!(
+                        "refusing to auto-copy this non-Git project: {} bytes / {} files exceeds the limit ({} bytes / {} files).\nChoose explicitly:\n  (a) opt into in-place mode for this session: harness workspace create --session {} --task {} --in-place\n  (b) abort (nothing was copied)",
+                        bytes, files, max_bytes, max_files, session, task
+                    )))
+                }
+            }
+        }
+        Some("list") => {
+            let (_, opts) = parse_ws_args(&args[1..], WS_FLAGS)?;
+            let sessions: Vec<u32> = match opt_value(&opts, "--session") {
+                Some(s) => vec![s.parse().map_err(|_| HarnessError::other("--session must be a number"))?],
+                None => store.list_ids()?,
+            };
+            let mut any = false;
+            for sid in sessions {
+                for task in workspace::list_tasks(&rt.paths, sid) {
+                    any = true;
+                    let dir = rt.paths.session_workspaces_dir(sid).join(&task);
+                    match workspace::read_workspace_info(&dir) {
+                        Ok(info) => {
+                            println!(
+                                "session {}  task {:<20}  kind {:<13}  created {}  root {}",
+                                sid,
+                                info.task,
+                                info.kind.key(),
+                                format_ts(info.created_at),
+                                info.project_root
+                            );
+                        }
+                        Err(e) => println!("session {sid}  task {task:<20}  (unreadable: {e})"),
+                    }
+                }
+            }
+            if !any {
+                println!("no task workspaces yet (use: harness workspace create --session N --task NAME)");
+            }
+            Ok(())
+        }
+        Some("show") => {
+            let info = load_ws_from_args(rt, &store, &args[1..])?;
+            let task_dir = std::path::PathBuf::from(&info.task_dir);
+            println!("task workspace: {}", info.task);
+            println!("  session: {}", info.session);
+            println!("  kind: {}", info.kind.key());
+            println!("  project_root: {}", info.project_root);
+            println!("  work_dir: {}", info.work_dir);
+            println!("  task_dir: {}", info.task_dir);
+            if let Some(h) = &info.head_commit {
+                println!("  head_commit: {h}");
+            }
+            println!("  created: {}", format_ts(info.created_at));
+            let baseline = workspace::read_baseline(&task_dir)?;
+            println!("  baseline: {} recorded file(s), head {:?}", baseline.files.len(), baseline.head_commit);
+            let changes = workspace::task_changes(&info, &baseline)?;
+            println!("  changes vs baseline: {}", changes.len());
+            for c in &changes {
+                println!("    {}", workspace::describe_change(&info, c));
+            }
+            Ok(())
+        }
+        Some("changes") => {
+            let info = load_ws_from_args(rt, &store, &args[1..])?;
+            let baseline = workspace::read_baseline(std::path::Path::new(&info.task_dir))?;
+            let changes = workspace::task_changes(&info, &baseline)?;
+            if changes.is_empty() {
+                println!("no changes yet in task '{}' (workspace: {})", info.task, info.work_dir);
+            }
+            for c in &changes {
+                println!("{}", workspace::describe_change(&info, c));
+            }
+            Ok(())
+        }
+        Some("promote") => cmd_workspace_promote(rt, &store, &args[1..]),
+        Some(other) => Err(HarnessError::other(format!(
+            "unknown 'workspace {other}' (try: harness workspace create|list|show|changes|promote)"
+        ))),
+        None => Err(HarnessError::other(
+            "usage: harness workspace create|list|show|changes|promote ...",
+        )),
+    }
+}
+
+fn finish_workspace_create(
+    rt: &Runtime,
+    store: &SessionStore,
+    _cfg: &Config,
+    info: &WorkspaceInfo,
+    session: u32,
+) -> Result<()> {
+    let task_dir = std::path::Path::new(&info.task_dir);
+    store.record_workspace(session, task_dir)?;
+    let baseline = workspace::read_baseline(task_dir)?;
+    store.set_baseline(session, baseline.to_json())?;
+    store.append_event(
+        session,
+        "workspace_created",
+        Json::obj(vec![
+            ("task", Json::str(&info.task)),
+            ("kind", Json::str(info.kind.key())),
+            ("work_dir", Json::str(&info.work_dir)),
+            ("task_dir", Json::str(&info.task_dir)),
+        ]),
+    )?;
+    println!("workspace created: {}", info.task);
+    println!("  kind: {}", info.kind.key());
+    println!("  project_root: {}", info.project_root);
+    println!("  work_dir: {}", info.work_dir);
+    println!("  task_dir: {}", info.task_dir);
+    if info.kind == WorkspaceKind::InPlace {
+        println!("  in-place mode: edits happen directly in the project root; promotion is a no-op");
+    } else {
+        println!("  (the original project was not modified)");
+    }
     rt.log.info(
-        "cli.start",
+        "workspace.created",
         vec![
-            ("session", Json::uint(meta.id as usize)),
-            ("mode", Json::str(meta.mode.key())),
+            ("session", Json::uint(session as usize)),
+            ("task", Json::str(&info.task)),
+            ("kind", Json::str(info.kind.key())),
         ],
     );
+    Ok(())
+}
+
+/// Flags that never take a value (shared by every workspace subcommand's
+/// option parser so helper lookups parse the same way as the command itself).
+const WS_FLAGS: &[&str] = &["--all", "--yes", "--in-place"];
+
+fn load_ws_from_args(rt: &Runtime, store: &SessionStore, args: &[String]) -> Result<WorkspaceInfo> {
+    let (_, opts) = parse_ws_args(args, WS_FLAGS)?;
+    let session: u32 = opt_value(&opts, "--session")
+        .ok_or_else(|| HarnessError::other("this workspace command needs --session N"))?
+        .parse()
+        .map_err(|_| HarnessError::other("--session must be a number"))?;
+    let task = opt_value(&opts, "--task")
+        .ok_or_else(|| HarnessError::other("this workspace command needs --task NAME"))?;
+    let _ = store.load_meta(session)?;
+    let dir = workspace::task_dir(&rt.paths, session, task);
+    if !dir.join(workspace::WORKSPACE_FILE).is_file() {
+        return Err(HarnessError::other(format!(
+            "no task workspace '{task}' in session {session} ({})",
+            dir.display()
+        )));
+    }
+    workspace::read_workspace_info(&dir)
+}
+
+fn cmd_workspace_promote(rt: &mut Runtime, store: &SessionStore, args: &[String]) -> Result<()> {
+    let (_, opts) = parse_ws_args(args, WS_FLAGS)?;
+    let info = load_ws_from_args(rt, store, args)?;
+    if info.kind == WorkspaceKind::InPlace {
+        println!(
+            "in-place mode: task '{}' edits the project directly; there is nothing to promote",
+            info.task
+        );
+        return Ok(());
+    }
+    let task_dir = std::path::Path::new(&info.task_dir);
+    let baseline = workspace::read_baseline(task_dir)?;
+    // Reject unsafe --file paths before anything else (never resolve outside
+    // the project root, even when there is nothing to promote).
+    let explicit_files = opt_all(&opts, "--file");
+    for f in &explicit_files {
+        if workspace::clean_rel_path(f).is_none() {
+            return Err(HarnessError::other(format!("refusing unsafe path: {f}")));
+        }
+    }
+    let plan = workspace::plan_promotion(&info, &baseline)?;
+    if plan.changes.is_empty() {
+        println!("no task changes to promote (workspace: {})", info.work_dir);
+        return Ok(());
+    }
+    println!("changes made by task '{}' (vs baseline):", info.task);
+    for c in &plan.changes {
+        let conflict = plan.conflicts.contains(&c.path);
+        println!(
+            "  {}{}",
+            workspace::describe_change(&info, c),
+            if conflict { "  [CONFLICT: original changed since baseline]" } else { "" }
+        );
+    }
+    if !plan.conflicts.is_empty() {
+        println!(
+            "conflicts (never overwritten automatically): {}",
+            plan.conflicts.join(", ")
+        );
+    }
+
+    // `--file` selects specific paths; `--all` (or `--yes` with no explicit
+    // file selection) applies everything non-conflicting without prompting.
+    let auto_all = has_flag(&opts, "--all")
+        || (has_flag(&opts, "--yes") && explicit_files.is_empty());
+    let mut selected: Vec<String> = Vec::new();
+    if !explicit_files.is_empty() {
+        for f in &explicit_files {
+            let norm = workspace::clean_rel_path(f).ok_or_else(|| {
+                HarnessError::other(format!("refusing unsafe path: {f}"))
+            })?;
+            if !plan.changes.iter().any(|c| c.path == norm) {
+                return Err(HarnessError::other(format!(
+                    "'{f}' is not a change made by this task"
+                )));
+            }
+            if plan.conflicts.contains(&norm) {
+                println!("skipping conflicted file: {norm}");
+                continue;
+            }
+            selected.push(norm);
+        }
+    } else if auto_all {
+        selected = plan
+            .changes
+            .iter()
+            .map(|c| c.path.clone())
+            .filter(|p| !plan.conflicts.contains(p))
+            .collect();
+    } else {
+        // Interactive per-file prompt (Ask first / Non-destructive semantics).
+        let mut apply_all_rest = false;
+        for c in &plan.changes {
+            if plan.conflicts.contains(&c.path) {
+                continue;
+            }
+            if apply_all_rest {
+                selected.push(c.path.clone());
+                continue;
+            }
+            let q = format!(
+                "apply {} to the project? [y/N/a]=yes/no/all ",
+                workspace::describe_change(&info, c)
+            );
+            print!("{q}");
+            let _ = std::io::stdout().flush();
+            let mut line = String::new();
+            std::io::stdin()
+                .lock()
+                .read_line(&mut line)
+                .map_err(|e| HarnessError::io("read confirmation", e))?;
+            match line.trim().to_lowercase().as_str() {
+                "y" | "yes" => selected.push(c.path.clone()),
+                "a" | "all" => {
+                    apply_all_rest = true;
+                    selected.push(c.path.clone());
+                }
+                _ => {}
+            }
+        }
+    }
+    if selected.is_empty() {
+        println!("nothing selected; the project was not modified");
+        return Ok(());
+    }
+    let report = workspace::promote(&info, &baseline, &selected)?;
+    // Keep the session-meta baseline copy in sync with the task baseline.
+    if let Ok(updated) = workspace::read_baseline(task_dir) {
+        let _ = store.set_baseline(info.session, updated.to_json());
+    }
+    println!("promoted {} file(s) into {}", report.applied.len(), info.project_root);
+    for p in &report.applied {
+        println!("  applied {p}");
+    }
+    if !report.skipped_conflicts.is_empty() {
+        println!("skipped (conflicts): {}", report.skipped_conflicts.join(", "));
+    }
+    if !report.backups.is_empty() {
+        println!(
+            "backups of overwritten originals: {} ({} file(s))",
+            report.backup_dir.as_deref().unwrap_or("?"),
+            report.backups.len()
+        );
+    }
+    store.append_event(
+        info.session,
+        "workspace_promoted",
+        Json::obj(vec![
+            ("task", Json::str(&info.task)),
+            ("applied", Json::Arr(report.applied.iter().map(Json::str).collect())),
+            (
+                "skipped_conflicts",
+                Json::Arr(report.skipped_conflicts.iter().map(Json::str).collect()),
+            ),
+            (
+                "backup_dir",
+                Json::str(report.backup_dir.clone().unwrap_or_default()),
+            ),
+        ]),
+    )?;
+    rt.log.info(
+        "workspace.promoted",
+        vec![
+            ("session", Json::uint(info.session as usize)),
+            ("task", Json::str(&info.task)),
+            ("applied", Json::uint(report.applied.len())),
+        ],
+    );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// clean (prune task workspaces with confirmation)
+// ---------------------------------------------------------------------------
+
+fn cmd_clean(rt: &mut Runtime, args: &[String]) -> Result<()> {
+    let (_, opts) = parse_ws_args(args, WS_FLAGS)?;
+    let store = SessionStore::new(rt.paths.clone(), rt.redactor.clone());
+    let sessions: Vec<u32> = match opt_value(&opts, "--session") {
+        Some(s) => vec![s.parse().map_err(|_| HarnessError::other("--session must be a number"))?],
+        None => store.list_ids()?,
+    };
+    let mut targets: Vec<(u32, WorkspaceInfo)> = Vec::new();
+    for sid in sessions {
+        for task in workspace::list_tasks(&rt.paths, sid) {
+            let dir = rt.paths.session_workspaces_dir(sid).join(&task);
+            if let Ok(info) = workspace::read_workspace_info(&dir) {
+                targets.push((sid, info));
+            }
+        }
+    }
+    if targets.is_empty() {
+        println!("nothing to clean: no task workspaces");
+        return Ok(());
+    }
+    println!("task workspaces that can be removed:");
+    for (sid, info) in &targets {
+        println!(
+            "  session {}  task {:<20}  kind {:<13}  created {}  {}",
+            sid,
+            info.task,
+            info.kind.key(),
+            format_ts(info.created_at),
+            info.task_dir
+        );
+    }
+    let yes = has_flag(&opts, "--yes");
+    if !yes {
+        let ok = confirm(&format!(
+            "remove {} task workspace(s)? (the user's project files are not touched) [y/N] ",
+            targets.len()
+        ))?;
+        if !ok {
+            println!("aborted; nothing was removed");
+            return Ok(());
+        }
+    }
+    let mut removed = 0usize;
+    for (sid, info) in &targets {
+        workspace::remove_workspace(info)?;
+        store.forget_workspace(*sid, std::path::Path::new(&info.task_dir))?;
+        store.append_event(
+            *sid,
+            "workspace_removed",
+            Json::obj(vec![
+                ("task", Json::str(&info.task)),
+                ("task_dir", Json::str(&info.task_dir)),
+            ]),
+        )?;
+        removed += 1;
+    }
+    println!("removed {removed} task workspace(s)");
+    rt.log.info("clean.done", vec![("removed", Json::uint(removed))]);
     Ok(())
 }
 

@@ -249,11 +249,20 @@ One active Coder per session at a time (confirmed V1 simplification).
 - ✅ Tests: 130 total — 88 unit, 22 mock-server integration tests (`tests/ollama_mock.rs`; `tests/mock_server.py` + `tests/common/` + `tests/fixtures/mock/` replay the recorded probe shapes), 18 CLI tests (including `chat` over both protocols, retries, 404 fail-fast, thinking stripping, secret redaction).
 - ✅ Live endpoint: `probes/phase2_smoke.py` runs the compiled binary against the real endpoint via `.github/workflows/phase2-smoke.yml` (dev sandbox cannot POST to the tailnet host); results in `probes/results/phase2_smoke.txt`.
 
-### Phase 3 — sessions and workspace isolation
+### Phase 3 — sessions and workspace isolation — DONE
 
-- Implement numbered sessions and `/session <number>`.
-- Record launch directory and resume context.
-- Implement Git worktree + dirty/untracked overlay and the non-Git fallback; test dirty files, untracked files, timeouts, and conflicts.
+- ✅ Numbered sessions with `/session <number>`: `harness --session N` resumes and, from a different directory, shows both paths (recorded project root + current dir) and requires an explicit `y` (`--yes` for non-interactive); refusal is non-zero and creates no new session. Cross-directory opens are recorded as `session_opened_from_other_dir` events while the recorded project root is kept.
+- ✅ Resume context: `SessionMeta` records `last_cwd`, `last_opened_at`, retained `workspaces[]`, the `baseline` snapshot, and pending session-local approvals; the open summary prints the last cwd, last activity, retained task workspaces (with kind) and pending approvals.
+- ✅ Task workspaces (`src/workspace.rs`): under `~/.harness/workspaces/<session>/<task>/` with `repo/`, `backup/`, `workspace.json`, `baseline.json`.
+  - Git projects: `git worktree add --detach` + original-index copy + overlay of modified/untracked/deleted paths + rename-source handling; the overlay is verified by comparing the sorted `git status --porcelain -z -uall` triples of the worktree with the original project (rollback on mismatch). Unborn HEAD fails cleanly with no residue. The original project is never modified (no stash/clean/reset/checkout/restore).
+  - Non-Git projects: full symlink-preserving copy; cap **2 GB / 50 000 files** (`[limits] non_git_max_bytes` / `non_git_max_files`). Above the cap creation is refused with nothing copied and an explicit choice is offered: `--in-place` opt-in (session-scoped, edits in the project root, promotion is a no-op, refused on Git projects) or abort.
+- ✅ Baseline record: SHA-256 content hash per file (symlink → target string) captured at creation; change detection compares the workspace against the baseline (never against HEAD, so pre-existing dirty user state is not reported as task change); untracked files included; renames split into delete + add.
+- ✅ Promotion (`harness workspace promote`): lists changes with `+added/-deleted` line stats and conflicts; Auto → selected/all non-conflicting files applied; conflicts (user changed the file since baseline) are listed and **never clobbered**; originals are backed up under `<task>/backup/<n>/` before overwrite; `--file PATH` selects exact paths (unsafe paths refused, `..` rejected); interactive per-file `y/N/a` prompt when neither `--all`/`--yes` nor `--file` is given; promotion advances the baseline for exactly the applied files (idempotent, subsequent edits diff cleanly); in-place promotion is a no-op.
+- ✅ Retention and cleanup: workspaces are kept after tasks; `harness clean [--session N] [--yes]` lists workspaces and requires confirmation (`y`) before removal; `git worktree remove --force` + prune for worktrees, then task dir removal; `workspaces[]` in session meta and `workspace_removed` events updated; the user's project files are never touched.
+- ✅ Project lock (`src/locks.rs`): `~/.harness/locks/<sha256(canonical-root)[..16]>.lock` (`session`, `pid`, `started_at`, `project_root`); a live holder from another session warns and requires confirmation before opening a second session; stale (dead pid/corrupt) locks are taken over silently; released on process exit and only when owned by the session+pid.
+- ✅ Subprocess helper (`src/proc.rs`): `run_with_timeout` spawns in its own session (`setsid`) and kills the whole process group on timeout (SIGKILL, `-pgid`), drains stdout/stderr concurrently, returns `timed_out` + `exit_code = -1`. Tested: timeout while a grandchild holds the pipes, exit codes, missing binary, cwd, large output, non-UTF-8 bytes.
+- ✅ SHA-256 (`src/sha256.rs`, std-only, FIPS 180-4): streaming API + file/bytes helpers; FIPS vectors + million-`a` test.
+- ✅ Tests: **171 total** — 122 unit (incl. sha256 7, proc 6, workspace 16, locks 5), 2 main, 25 CLI (7 new Phase 3: dirty/untracked overlay, promotion with backup + selection + unsafe path, conflict never clobbered, non-Git cap refusal + in-place opt-in, clean confirmation, cross-directory resume confirmation, project-lock confirmation), 22 mock-server.
 
 ### Phase 4 — role policies and Planner
 
@@ -300,4 +309,4 @@ One active Coder per session at a time (confirmed V1 simplification).
 
 ## 12. Current next step
 
-Phase 0, Phase 1 and Phase 2 are complete. Start **Phase 3 — sessions and workspace isolation**: numbered sessions with `/session <number>` (including the cross-directory confirmation flow), recording launch directory + resume context, Git worktree tasks with dirty/untracked overlay and the non-Git fallback (2 GB / 50k files cap, refuse above), conflicts and pre-existing changes preserved, workspace retention, `harness clean`.
+Phases 0–3 are complete. Start **Phase 4 — role policies and Planner**: load shared/role instructions (`AGENTS.md`, `MANAGER.md`, `CODER.md`, `PLANNER.md`) with defined precedence; enforce Planner read-only project access and `Plans/`-only output; test that Planner cannot build, code-edit, or spawn.
