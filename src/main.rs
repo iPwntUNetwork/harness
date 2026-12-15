@@ -112,6 +112,7 @@ fn run() -> Result<()> {
         "roles" => cmd_roles(&mut rt, &args[1..]),
         "run" => cmd_run(&mut rt, &args[1..]),
         "mcp" => cmd_mcp(&mut rt, &args[1..]),
+        "skills" => cmd_skills(&mut rt, &args[1..]),
         "workspace" => cmd_workspace(&mut rt, &args[1..]),
         "clean" => cmd_clean(&mut rt, &args[1..]),
         first if first.starts_with('-') => cmd_start(&mut rt, &args),
@@ -145,6 +146,7 @@ USAGE:
     harness roles [show <role>] [--project DIR]
                                     Show role capabilities and loaded instructions
     harness mcp list [--discover]    List configured MCP servers (and their tools)
+    harness skills [list|show NAME]  List skills under ~/.harness/Skills (SKILL.md)
     harness run <planner|manager|coder> <message...> [--session N] [--task NAME]
                 [--yes] [--json]    Run a role through the orchestrator (Phase 6)
     harness chat <role> <message>   Send a prompt to an agent's model (streamed)
@@ -980,6 +982,47 @@ fn cmd_run(rt: &mut Runtime, args: &[String]) -> Result<()> {
     // Release the project lock even on failure.
     let _ = locks::release(&rt.paths, &project_root, meta.id);
     result
+}
+
+
+// ---------------------------------------------------------------------------
+// skills (Phase 8: markdown instruction packs under ~/.harness/Skills)
+// ---------------------------------------------------------------------------
+
+fn cmd_skills(rt: &mut Runtime, args: &[String]) -> Result<()> {
+    match args.first().map(|s| s.as_str()) {
+        None | Some("list") => {
+            let skills = harness::skills::list_skills(&rt.paths)?;
+            if skills.is_empty() {
+                println!(
+                    "no skills installed (create {}/<name>/SKILL.md)",
+                    rt.paths.skills_dir().display()
+                );
+                return Ok(());
+            }
+            for s in &skills {
+                println!(
+                    "skill: {}  — {}{}",
+                    s.name,
+                    if s.description.is_empty() { "(no description)" } else { &s.description },
+                    if s.has_scripts { "  [scripts]" } else { "" }
+                );
+                println!("  {}", s.path);
+            }
+            Ok(())
+        }
+        Some("show") => {
+            let name = args
+                .get(1)
+                .ok_or_else(|| HarnessError::other("usage: harness skills show <name>"))?;
+            let s = harness::skills::load_skill(&rt.paths, name)?;
+            println!("{}", s.content);
+            Ok(())
+        }
+        Some(other) => Err(HarnessError::other(format!(
+            "unknown 'skills {other}' (try: harness skills | harness skills show <name>)"
+        ))),
+    }
 }
 
 // ---------------------------------------------------------------------------

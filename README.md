@@ -14,15 +14,29 @@ Terminal-first agentic coding harness in Rust (Planner / Manager / Coder) for re
 | 5 — tool permissions and MCP | ✅ implemented: policy gate (classification table, modes, session-local `A`), MCP stdio client + `harness mcp list` |
 | 6 — Coder/Manager/verification | ✅ implemented: orchestrator (`harness run`), built-in tool executor, checks, repair cap, evidence, promotion |
 | 7 — terminal UX and modes | ✅ implemented: interactive REPL (`--repl`), `/goal`, `/grind <duration>` monotonic deadline, `/plan`, `/session`, `/status`, `/cancel`, `/mode`, `--json` events |
-| 8 — packaging and documentation | planned |
+| 8 — packaging and documentation | ✅ implemented: release artifact + install script (`scripts/build-release.sh`, `scripts/install.sh`, `.github/workflows/release.yml`), skills loader, [docs/user-guide.md](docs/user-guide.md) |
 
-No orchestration, tool execution, or interactive loop exists yet — `harness chat` is the model-client smoke path, and `harness workspace …` is the Phase 3 workspace CLI.
+**Full user guide: [docs/user-guide.md](docs/user-guide.md)** — install, setup, `.env`, endpoint profiles, roles, permissions, sessions, skills, MCPs, workspace recovery, known limitations. `harness chat` remains the model-client diagnostic path; `harness workspace …` is the workspace CLI.
+
+## Install
+
+```sh
+# From a GitHub Release (downloads the tarball + .sha256, verifies, installs to ~/.local/bin):
+HARNESS_RELEASE=v0.1.0 scripts/install.sh
+# From a tarball you built locally:
+scripts/install.sh --from-tarball dist/harness-v0.1.0-x86_64-unknown-linux-gnu.tar.gz
+# From a local binary:
+scripts/install.sh --binary target/release/harness
+```
+
+The release tarball (`dist/harness-v<ver>-x86_64-unknown-linux-gnu.tar.gz`) contains the static-ish binary, README and `INSTALL.txt`. Built on Debian 12 it requires **glibc ≥ 2.34** (Debian 12 has 2.36, Debian 13 has 2.41) and the system `curl`. CI (`.github/workflows/release.yml`) runs the tests, builds the artifact, checks `objdump -T … | grep GLIBC_` and smoke-tests the installed binary; pushing a `v*` tag publishes a GitHub Release with the tarball + checksum.
 
 ## Build
 
 ```sh
 cargo build --release      # -> target/release/harness
-cargo test                 # 231 tests, std-only (no external crates)
+cargo test                 # 234 tests, std-only (no external crates)
+scripts/build-release.sh   # dist/harness-v<ver>-x86_64-unknown-linux-gnu.tar.gz + .sha256
 ```
 
 The crate has **no external dependencies** — std only. Model calls are executed by spawning the system **`curl`** binary (headers pass through a `0600` temp config file, never argv, so API keys do not appear in the process list). Minimum supported Rust is 1.63 (Debian 12's `rustc`); built and tested with 1.99.
@@ -31,7 +45,7 @@ The mock-server integration tests (`tests/ollama_mock.rs`, `tests/cli.rs` chat t
 
 > Sandbox note: this repo's dev sandbox cannot reach `static.rust-lang.org` or `crates.io`. `scripts/bootstrap-rust.sh` installs a Rust 1.99 toolchain from the npm registry (`@toolchain-bin/*` packages of the official rust-installer artifacts). This is a development-sandbox workaround only; on a normal Debian machine use `rustup` or distro packages.
 
-## CLI (Phases 1–7)
+## CLI (Phases 1–8)
 
 ```text
 harness [--mode auto|ask|non-destructive] [--session N] [--goal TEXT] [--repl] [--json]
@@ -44,6 +58,7 @@ harness session show N          Show session metadata and recent events
 harness roles [show <role>] [--project DIR]
                                 Role capabilities, effective tools, instruction sources
 harness mcp list [--discover]   List configured MCP servers (and discovered tools)
+harness skills [list|show NAME] List skills under ~/.harness/Skills (SKILL.md)
 harness workspace create --session N --task NAME [--in-place]
                                 Create an isolated task workspace (Git worktree +
                                 dirty/untracked overlay, or non-Git copy; refuses
@@ -138,8 +153,10 @@ Live verification: `probes/phase2_smoke.py` runs the compiled binary against the
 ```text
 Plans/        living build plan + verified Phase 0 decisions
 probes/       endpoint probe scripts + committed results (run via GitHub Actions)
-scripts/      sandbox dev helpers (Rust bootstrap)
-src/          harness library + binary
+scripts/      bootstrap-rust.sh (sandbox toolchain), build-release.sh, install.sh
+docs/         user guide (docs/user-guide.md)
+src/          harness library + binary (agent, cancel, checks, client, config, http, locks,
+              mcp, orchestrator, policy, repl, roles, session, skills, tools, ui, workspace, …)
 tests/        CLI integration tests, model-client mock-server tests (mock_server.py),
               fixtures/mock/ (response shapes replayed from probes/results/)
 ```

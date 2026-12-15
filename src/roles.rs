@@ -436,6 +436,17 @@ pub fn load_role_instructions(
         });
     }
 
+    // Skills catalog (markdown instructions under ~/.harness/Skills) comes
+    // after the role profile and before the hard-boundary block.
+    let skills_block = crate::skills::skills_prompt_block(paths);
+    if !skills_block.trim().is_empty() {
+        sources.push(InstructionSource {
+            kind: "skills",
+            origin: paths.skills_dir().display().to_string(),
+            content: skills_block,
+        });
+    }
+
     // Highest precedence: generated, runtime-enforced capability summary.
     let policy = RolePolicy::for_role(role);
     sources.push(InstructionSource {
