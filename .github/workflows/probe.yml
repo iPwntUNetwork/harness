@@ -23,7 +23,7 @@ jobs:
       - name: Run probes
         env:
           PROBE_URL: https://ruths-mac-studio-1.tailbc8eba.ts.net
-        run: python3 probes/run.py
+        run: python3 probes/run_extra.py
 
       - name: Commit results
         run: |
