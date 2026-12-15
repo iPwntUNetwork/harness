@@ -1,0 +1,47 @@
+--- native stream (exit 0) ---
+[coder]  Ping! (As in, a response to the classic game Pong)
+model: mistral:7b  finish: stop  tokens: 13 in / 17 out  elapsed: 2.6s
+
+[PASS] native stream succeeds — exit 0
+[PASS] native stream prints model line
+--- openai stream json (exit 0) ---
+{"role":"manager","model":"mistral:7b","content":" Ping! (As in, a response to the classic game Pong)","finish_reason":"stop","truncated":false,"thought":false,"thought_chars":0,"tool_calls":[],"prompt_tokens":0,"completion_tokens":0,"elapsed_ms":3722}
+
+[PASS] openai stream succeeds
+[PASS] openai stream has content — ' Ping! (As in, a response to the classic game Pong)'
+[PASS] openai finish_reason present — stop
+--- thinking model (exit 0) ---
+
+model: qwen3:30b  finish: length  tokens: 26 in / 200 out  elapsed: 13.0s
+note: private reasoning omitted (412 chars)
+[thinking…]warning: output was truncated (finish_reason=length) — raise max_output_tokens to get the full answer
+
+[PASS] thinking model succeeds — exit 0
+[PASS] thinking model shows a private-reasoning note — (may be absent if the model chose not to think)
+[PASS] thinking text is not printed
+--- native tool call json (exit 0) ---
+{"role":"coder","model":"mistral:7b","content":"","finish_reason":"stop","truncated":false,"thought":false,"thought_chars":0,"tool_calls":[{"id":"call_m61m55ng","name":"get_weather","arguments":{"city":"Melbourne"}}],"prompt_tokens":85,"completion_tokens":52,"elapsed_ms":4999}
+tool call requested: get_weather {"city":"Melbourne"} (tool execution lands in Phase 5)
+
+[PASS] native tool request succeeds
+[PASS] native tool call parsed with object args — [{"id": "call_m61m55ng", "name": "get_weather", "arguments": {"city": "Melbourne"}}]
+[PASS] native tool call names get_weather — get_weather
+--- openai tool call json (exit 0) ---
+{"role":"manager","model":"mistral:7b","content":"","finish_reason":"tool_calls","truncated":false,"thought":false,"thought_chars":0,"tool_calls":[{"id":"call_qz9i1zys","name":"get_weather","arguments":{"city":"Melbourne"}}],"prompt_tokens":0,"completion_tokens":0,"elapsed_ms":1552}
+tool call requested: get_weather {"city":"Melbourne"} (tool execution lands in Phase 5)
+
+[PASS] openai tool request succeeds
+[PASS] openai tool call parsed with object args — [{"id": "call_qz9i1zys", "name": "get_weather", "arguments": {"city": "Melbourne"}}]
+--- 404 (exit 1) ---
+{"ts":1797337373,"level":"warn","event":"chat.error","error":"coder: model not found: model 'definitely-not-a-model:1b' not found"}
+harness: error: coder: model not found: model 'definitely-not-a-model:1b' not found
+
+[PASS] 404 model yields non-zero exit
+[PASS] 404 message is 'model not found'
+--- tools on completion-only model: HTTP 400 ---
+{"error":"registry.ollama.ai/library/neuraldaredevil-8b-abliterated:latest does not support tools"}
+[PASS] completion-only + tools yields 400
+/api/tags: 13 models; first 5: ['neuraldaredevil-8b-abliterated:latest', 'whiterabbitneo-v3-7b:latest', 'hf.co/QuantFactory/NeuralDaredevil-8B-abliterated-GGUF:Q4_K_M', 'WhiteRabbitNeo/WhiteRabbitNeo-V3-7B:latest', 'krave-coder:latest']
+[PASS] /api/tags lists models
+
+RESULT: all checks passed
