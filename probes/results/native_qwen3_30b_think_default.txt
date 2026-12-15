@@ -1,4 +1,4 @@
-HTTP 200  time=47.90s
+HTTP 200  time=165.63s
 {
   "model": "qwen3:30b",
   "done": true,
@@ -9,14 +9,14 @@ HTTP 200  time=47.90s
     "thinking"
   ],
   "content": "391",
-  "thinking_len": 833,
-  "thinking_head": "Okay, let's see. I need to calculate 17 multiplied by 23. Hmm, maybe I can break it down to make it easier. Let me think. I remember that multiplying by numbers close to 20 might be simpler if I use s",
+  "thinking_len": 653,
+  "thinking_head": "Okay, let's see. I need to calculate 17 multiplied by 23. Hmm, maybe I can break this down. I remember that multiplying by numbers close to 20 might be easier. Let's think: 17 times 20 is 340, right? ",
   "stats": {
-    "total_duration": 47511279333,
-    "load_duration": 10495625,
+    "total_duration": 165424576208,
+    "load_duration": 89502719292,
     "prompt_eval_count": 31,
-    "prompt_eval_duration": 143111000,
-    "eval_count": 392,
-    "eval_duration": 47291460000
+    "prompt_eval_duration": 7294650000,
+    "eval_count": 281,
+    "eval_duration": 68617757000
   }
 }

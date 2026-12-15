@@ -1,4 +1,4 @@
-HTTP 200  time=0.89s
+HTTP 200  time=0.77s
 {
   "model": "mistral:7b",
   "done": true,
@@ -9,11 +9,11 @@ HTTP 200  time=0.89s
   ],
   "content": " The weather in Melbourne, Australia is sunny with a temperature of 21 degrees Celsius.",
   "stats": {
-    "total_duration": 550336334,
-    "load_duration": 12804542,
+    "total_duration": 560534333,
+    "load_duration": 12112333,
     "prompt_eval_count": 79,
-    "prompt_eval_duration": 36844000,
+    "prompt_eval_duration": 41171000,
     "eval_count": 22,
-    "eval_duration": 491460000
+    "eval_duration": 490477000
   }
 }

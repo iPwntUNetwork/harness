@@ -1,4 +1,4 @@
-HTTP 404  time=0.37s
+HTTP 404  time=0.22s
 {
   "error": "model 'definitely-not-a-model:1b' not found"
 }

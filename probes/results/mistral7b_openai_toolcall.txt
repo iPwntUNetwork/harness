@@ -1,4 +1,4 @@
-HTTP 200  time=1.21s
+HTTP 200  time=1.17s
 {
   "id_prefix": "chatcmpl",
   "model": "mistral:7b",
@@ -21,7 +21,7 @@ HTTP 200  time=1.21s
   "content": "",
   "tool_calls": [
     {
-      "id": "call_ym88sjww",
+      "id": "call_l482idtu",
       "index": 0,
       "type": "function",
       "function": {

@@ -1,13 +1,13 @@
-HTTP 200  time=0.33s
+HTTP 200  time=0.28s
 {
   "models": [
     {
-      "name": "hf.co/QuantFactory/NeuralDaredevil-8B-abliterated-GGUF:Q4_K_M",
-      "model": "hf.co/QuantFactory/NeuralDaredevil-8B-abliterated-GGUF:Q4_K_M",
-      "size": 9223966555,
-      "size_vram": 9223966555,
-      "context_length": 8192,
-      "expires_at": "2026-12-15T20:17:42.23185-08:00"
+      "name": "proteus-devstral:latest",
+      "model": "proteus-devstral:latest",
+      "size": 25726193499,
+      "size_vram": 25726193499,
+      "context_length": 16384,
+      "expires_at": "2026-12-16T04:06:23.412044-08:00"
     }
   ]
 }

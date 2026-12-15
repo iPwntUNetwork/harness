@@ -1,4 +1,4 @@
-HTTP 200  time=1.14s
+HTTP 200  time=17.07s
 {
   "id_prefix": "chatcmpl",
   "model": "mistral:7b",

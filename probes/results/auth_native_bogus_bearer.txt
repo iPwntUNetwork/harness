@@ -1,4 +1,4 @@
-HTTP 200  time=0.58s
+HTTP 200  time=0.47s
 {
   "model": "mistral:7b",
   "done": true,
@@ -9,11 +9,11 @@ HTTP 200  time=0.58s
   ],
   "content": " Pong! (This is a reference",
   "stats": {
-    "total_duration": 215695750,
-    "load_duration": 10216250,
+    "total_duration": 225428084,
+    "load_duration": 16105042,
     "prompt_eval_count": 13,
-    "prompt_eval_duration": 32016000,
+    "prompt_eval_duration": 35869000,
     "eval_count": 8,
-    "eval_duration": 164468000
+    "eval_duration": 162579000
   }
 }

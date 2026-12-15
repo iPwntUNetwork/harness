@@ -1,4 +1,4 @@
-HTTP 200  time=9.30s
+HTTP 200  time=8.57s
 {
   "model": "qwen3-coder:30b",
   "done": true,
@@ -9,11 +9,11 @@ HTTP 200  time=9.30s
   ],
   "content": "The current weather in Melbourne is sunny with a temperature of 21\u00b0C.<tool_call>",
   "stats": {
-    "total_duration": 8951493000,
-    "load_duration": 21259375,
+    "total_duration": 8311237667,
+    "load_duration": 25509458,
     "prompt_eval_count": 349,
-    "prompt_eval_duration": 5033063000,
+    "prompt_eval_duration": 5089536000,
     "eval_count": 18,
-    "eval_duration": 3856550000
+    "eval_duration": 3169754000
   }
 }

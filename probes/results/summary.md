@@ -1,36 +1,36 @@
 # Ollama endpoint probe results
 
 - endpoint: `https://ruths-mac-studio-1.tailbc8eba.ts.net`
-- generated: 2026-12-15T04:29:10Z
+- generated: 2026-12-15T12:17:08Z
 
 | probe | http | seconds | note |
 |---|---|---|---|
-| get_api_version | 200 | 0.47 |  |
-| get_api_ps | 200 | 0.33 |  |
-| get_v1_models | 200 | 0.39 |  |
-| show_mistral_7b | 200 | 0.49 |  |
-| show_qwen3-coder_30b | 200 | 0.43 |  |
-| openai_mistral_nostream | 200 | 5.27 |  |
-| openai_mistral_stream | 200 | 0.58 |  |
-| native_mistral_nostream | 200 | 0.58 |  |
-| native_mistral_stream | 200 | 0.56 |  |
-| mistral7b_openai_toolcall | 200 | 1.21 |  |
-| mistral7b_openai_toolresult | 200 | 1.14 |  |
-| mistral7b_native_toolcall | 200 | 0.94 |  |
-| mistral7b_native_toolresult | 200 | 0.89 |  |
-| openai_mistral_json_mode | 200 | 0.74 |  |
-| native_mistral_json_mode | 200 | 0.71 |  |
-| openai_qwen3_30b_think_default | 200 | 183.37 |  |
-| native_qwen3_30b_think_default | 200 | 47.9 |  |
-| native_qwen3_30b_think_off | 200 | 17.72 |  |
-| openai_qwen3_30b_think_false_param | 200 | 22.09 |  |
-| openai_qwen3_30b_reasoning_effort_none | 200 | 29.24 |  |
-| qwen3coder_openai_toolcall | 200 | 105.89 |  |
-| qwen3coder_openai_toolresult | 200 | 13.59 |  |
-| qwen3coder_native_toolcall | 200 | 7.15 |  |
-| qwen3coder_native_toolresult | 200 | 9.3 |  |
-| err_openai_bad_model | 404 | 0.39 | http-error |
-| err_native_bad_model | 404 | 0.37 | http-error |
-| err_openai_tools_on_completion_only_model | 400 | 0.38 | http-error |
-| auth_openai_bogus_bearer | 200 | 7.49 |  |
-| auth_native_bogus_bearer | 200 | 0.58 |  |
+| get_api_version | 200 | 0.39 |  |
+| get_api_ps | 200 | 0.28 |  |
+| get_v1_models | 200 | 0.29 |  |
+| show_mistral_7b | 200 | 0.27 |  |
+| show_qwen3-coder_30b | 200 | 0.23 |  |
+| openai_mistral_nostream | 200 | 4.23 |  |
+| openai_mistral_stream | 200 | 0.44 |  |
+| native_mistral_nostream | 200 | 0.54 |  |
+| native_mistral_stream | 200 | 0.44 |  |
+| mistral7b_openai_toolcall | 200 | 1.17 |  |
+| mistral7b_openai_toolresult | 200 | 17.07 |  |
+| mistral7b_native_toolcall | 200 | 1.1 |  |
+| mistral7b_native_toolresult | 200 | 0.77 |  |
+| openai_mistral_json_mode | 200 | 0.65 |  |
+| native_mistral_json_mode | 200 | 0.55 |  |
+| openai_qwen3_30b_think_default | 200 | 193.29 |  |
+| native_qwen3_30b_think_default | 200 | 165.63 |  |
+| native_qwen3_30b_think_off | 200 | 30.23 |  |
+| openai_qwen3_30b_think_false_param | 200 | 36.29 |  |
+| openai_qwen3_30b_reasoning_effort_none | 200 | 39.79 |  |
+| qwen3coder_openai_toolcall | 200 | 114.13 |  |
+| qwen3coder_openai_toolresult | 200 | 12.08 |  |
+| qwen3coder_native_toolcall | 200 | 6.59 |  |
+| qwen3coder_native_toolresult | 200 | 8.57 |  |
+| err_openai_bad_model | 404 | 0.29 | http-error |
+| err_native_bad_model | 404 | 0.22 | http-error |
+| err_openai_tools_on_completion_only_model | 400 | 0.21 | http-error |
+| auth_openai_bogus_bearer | 200 | 7.82 |  |
+| auth_native_bogus_bearer | 200 | 0.47 |  |

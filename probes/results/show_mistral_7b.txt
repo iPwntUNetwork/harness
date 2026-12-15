@@ -1,4 +1,4 @@
-HTTP 200  time=0.49s
+HTTP 200  time=0.27s
 {
   "capabilities": [
     "completion",

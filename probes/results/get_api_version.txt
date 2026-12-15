@@ -1,4 +1,4 @@
-HTTP 200  time=0.47s
+HTTP 200  time=0.39s
 {
   "version": "0.40.10"
 }

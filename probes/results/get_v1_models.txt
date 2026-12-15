@@ -1,4 +1,4 @@
-HTTP 200  time=0.39s
+HTTP 200  time=0.29s
 {
   "object": "list",
   "count": 13,

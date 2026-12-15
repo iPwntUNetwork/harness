@@ -1,4 +1,4 @@
-HTTP 200  time=183.37s
+HTTP 200  time=193.29s
 {
   "id_prefix": "chatcmpl",
   "model": "qwen3:30b",
@@ -8,8 +8,8 @@ HTTP 200  time=183.37s
     "prompt_tokens_details": {
       "cached_tokens": 0
     },
-    "completion_tokens": 413,
-    "total_tokens": 444
+    "completion_tokens": 476,
+    "total_tokens": 507
   },
   "finish_reason": "stop",
   "message_keys": [
@@ -19,6 +19,6 @@ HTTP 200  time=183.37s
   ],
   "role": "assistant",
   "content": "391",
-  "reasoning_len": 983,
-  "reasoning_head": "Okay, let's see. I need to calculate 17 multiplied by 23. Hmm, maybe I can break this down. I remember that multiplying two numbers can sometimes be easier by using the distributive property. So, 17 t"
+  "reasoning_len": 1050,
+  "reasoning_head": "Okay, let's see. I need to calculate 17 multiplied by 23. Hmm, maybe I can break it down to make it easier. Let me think. I remember there's a method where you can split the numbers into tens and unit"
 }

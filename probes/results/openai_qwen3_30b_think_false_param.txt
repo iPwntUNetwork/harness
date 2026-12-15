@@ -1,4 +1,4 @@
-HTTP 200  time=22.09s
+HTTP 200  time=36.29s
 {
   "id_prefix": "chatcmpl",
   "model": "qwen3:30b",
@@ -19,6 +19,6 @@ HTTP 200  time=22.09s
   ],
   "role": "assistant",
   "content": "",
-  "reasoning_len": 547,
-  "reasoning_head": "Okay, so I need to calculate 17 multiplied by 23. Let me think about how to do this quickly. Maybe I can break it down into parts. Like, 17 times 20 plus 17 times 3. Let me check that.\n\nFirst, 17 time"
+  "reasoning_len": 480,
+  "reasoning_head": "Okay, I need to calculate 17 multiplied by 23. Let me think about how to do this efficiently. I remember that multiplying two numbers can sometimes be broken down using the distributive property. Let'"
 }

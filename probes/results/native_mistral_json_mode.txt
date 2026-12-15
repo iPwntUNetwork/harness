@@ -1,4 +1,4 @@
-HTTP 200  time=0.71s
+HTTP 200  time=0.55s
 {
   "model": "mistral:7b",
   "done": true,
@@ -9,11 +9,11 @@ HTTP 200  time=0.71s
   ],
   "content": "{\"ok\": true, \"n\": 0}",
   "stats": {
-    "total_duration": 324216000,
-    "load_duration": 13805625,
+    "total_duration": 319287792,
+    "load_duration": 11932542,
     "prompt_eval_count": 27,
-    "prompt_eval_duration": 42377000,
+    "prompt_eval_duration": 36473000,
     "eval_count": 12,
-    "eval_duration": 257036000
+    "eval_duration": 260378000
   }
 }

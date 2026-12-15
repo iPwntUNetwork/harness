@@ -1,4 +1,4 @@
-HTTP 200  time=105.89s
+HTTP 200  time=114.13s
 {
   "id_prefix": "chatcmpl",
   "model": "qwen3-coder:30b",
@@ -21,7 +21,7 @@ HTTP 200  time=105.89s
   "content": "",
   "tool_calls": [
     {
-      "id": "call_c1s9xwjc",
+      "id": "call_ev5e9e3o",
       "index": 0,
       "type": "function",
       "function": {

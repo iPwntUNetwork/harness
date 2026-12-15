@@ -1,4 +1,4 @@
-HTTP 200  time=7.15s
+HTTP 200  time=6.59s
 {
   "model": "qwen3-coder:30b",
   "done": true,
@@ -11,7 +11,7 @@ HTTP 200  time=7.15s
   "content": "",
   "tool_calls": [
     {
-      "id": "call_bct18rpe",
+      "id": "call_q1efnm0h",
       "function": {
         "index": 0,
         "name": "get_weather",
@@ -22,11 +22,11 @@ HTTP 200  time=7.15s
     }
   ],
   "stats": {
-    "total_duration": 6813111166,
-    "load_duration": 16210666,
+    "total_duration": 6332437041,
+    "load_duration": 16473125,
     "prompt_eval_count": 292,
-    "prompt_eval_duration": 210404000,
+    "prompt_eval_duration": 270753000,
     "eval_count": 23,
-    "eval_duration": 6562103000
+    "eval_duration": 6019502000
   }
 }

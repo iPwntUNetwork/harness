@@ -1,4 +1,4 @@
-HTTP 200  time=0.94s
+HTTP 200  time=1.10s
 {
   "model": "mistral:7b",
   "done": true,
@@ -11,7 +11,7 @@ HTTP 200  time=0.94s
   "content": "",
   "tool_calls": [
     {
-      "id": "call_yby1bgu8",
+      "id": "call_zs25ziz6",
       "function": {
         "index": 0,
         "name": "get_weather",
@@ -22,11 +22,11 @@ HTTP 200  time=0.94s
     }
   ],
   "stats": {
-    "total_duration": 603275500,
-    "load_duration": 12528958,
+    "total_duration": 860324791,
+    "load_duration": 16616041,
     "prompt_eval_count": 95,
-    "prompt_eval_duration": 36587000,
+    "prompt_eval_duration": 289690000,
     "eval_count": 24,
-    "eval_duration": 536422000
+    "eval_duration": 538018000
   }
 }
