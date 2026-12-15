@@ -23,6 +23,7 @@ use harness::locks;
 use harness::log::Logger;
 use harness::paths::{self, HarnessPaths};
 use harness::redact::Redactor;
+use harness::roles::{self, RolePolicy};
 use harness::session::{SessionMeta, SessionStore};
 use harness::toml::EnvLookup;
 use harness::types::{PermissionMode, Role};
@@ -105,6 +106,7 @@ fn run() -> Result<()> {
         "config" => cmd_config(&mut rt, &args[1..]),
         "session" => cmd_session(&mut rt, &args[1..]),
         "chat" => cmd_chat(&mut rt, &args[1..]),
+        "roles" => cmd_roles(&mut rt, &args[1..]),
         "workspace" => cmd_workspace(&mut rt, &args[1..]),
         "clean" => cmd_clean(&mut rt, &args[1..]),
         first if first.starts_with('-') => cmd_start(&mut rt, &args),
@@ -135,6 +137,8 @@ USAGE:
                                     Promote selected task changes into the project
                                     (conflicts are listed and never clobbered)
     harness clean [--session N] [--yes]      Prune task workspaces (asks first)
+    harness roles [show <role>] [--project DIR]
+                                    Show role capabilities and loaded instructions
     harness chat <role> <message>   Send a prompt to an agent's model (streamed)
                                     --system TEXT   prepend a system message
                                     --no-stream     use the non-streaming call
@@ -578,6 +582,81 @@ fn print_session_open_summary(rt: &Runtime, cfg: &Config, store: &SessionStore, 
         _ => {}
     }
     println!("note: the interactive orchestration loop arrives in later phases; this command created/resumed the session record.");
+}
+
+
+// ---------------------------------------------------------------------------
+// roles (Phase 4: role policies and instruction loading)
+// ---------------------------------------------------------------------------
+
+fn cmd_roles(rt: &mut Runtime, args: &[String]) -> Result<()> {
+    let mut project: Option<String> = None;
+    let mut words: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--project" => {
+                project = Some(
+                    args.get(i + 1)
+                        .ok_or_else(|| HarnessError::other("--project needs a directory"))?
+                        .clone(),
+                );
+                i += 2;
+            }
+            w => {
+                words.push(w.to_string());
+                i += 1;
+            }
+        }
+    }
+    let project_root = match project {
+        Some(p) => std::fs::canonicalize(&p).unwrap_or_else(|_| std::path::PathBuf::from(p)),
+        None => std::env::current_dir().map_err(|e| HarnessError::io("current_dir", e))?,
+    };
+    let cfg = Config::load(&rt.paths.config_file(), &rt.env)?;
+    register_config_secrets(&cfg, &mut rt.redactor);
+
+    match words.first().map(|s| s.as_str()) {
+        None => {
+            for role in Role::ALL {
+                let policy = RolePolicy::for_role(role);
+                let agent = cfg.agent(role);
+                println!("role: {}", role.key());
+                println!("  capabilities: {}", policy.summary());
+                println!(
+                    "  configured allowlist: {}",
+                    agent.tool_allowlist.join(", ")
+                );
+                // The configured allowlist may only narrow the hard set.
+                let eff: Vec<&str> = policy
+                    .effective_tools(&agent.tool_allowlist)
+                    .iter()
+                    .map(|t| t.name())
+                    .collect();
+                println!("  effective tools: {}", eff.join(", "));
+                let ins = roles::load_role_instructions(&rt.paths, role, &project_root)?;
+                let origins: Vec<String> = ins
+                    .origins()
+                    .iter()
+                    .map(|(kind, origin)| format!("{kind}={origin}"))
+                    .collect();
+                println!("  instructions: {}", origins.join(" < "));
+            }
+            Ok(())
+        }
+        Some("show") => {
+            let role: Role = words
+                .get(1)
+                .ok_or_else(|| HarnessError::other("usage: harness roles show <planner|manager|coder>"))?
+                .parse()?;
+            let ins = roles::load_role_instructions(&rt.paths, role, &project_root)?;
+            println!("{}", ins.system_prompt());
+            Ok(())
+        }
+        Some(other) => Err(HarnessError::other(format!(
+            "unknown 'roles {other}' (try: harness roles | harness roles show <role>)"
+        ))),
+    }
 }
 
 // ---------------------------------------------------------------------------
