@@ -1090,3 +1090,76 @@ fn role_capability_limits_cannot_be_widened_by_allowlist() {
     assert!(!coder.may_use_tool(Tool::DelegateCoder) && !coder.may_use_tool(Tool::WritePlan));
     assert!(!coder.may_delegate_to(Role::Coder));
 }
+
+// ---------------------------------------------------------------------------
+// Phase 5: permission policy gate + MCP
+// ---------------------------------------------------------------------------
+
+#[test]
+fn mcp_list_shows_configured_servers_and_classes() {
+    use harness::toml::EnvLookup;
+    let home = fresh_home("p5-mcp");
+    let proj = project_dir("p5-mcp");
+    assert!(run(&home, &proj, &["init"]).status.success());
+    // No servers yet.
+    let out = run(&home, &proj, &["mcp", "list"]);
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    assert!(stdout(&out).contains("no MCP servers configured"), "{}", stdout(&out));
+    // Add a stdio server with declared tool classes.
+    fs::write(
+        home.join("mcp/servers.json"),
+        r#"{
+          "mcpServers": {
+            "docs": {
+              "command": "python3",
+              "args": ["server.py"],
+              "timeout_seconds": 30,
+              "tools": {"search": "read_only", "publish": "external"}
+            }
+          }
+        }"#,
+    )
+    .unwrap();
+    let out = run(&home, &proj, &["mcp", "list"]);
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    let s = stdout(&out);
+    assert!(s.contains("server: docs"), "{s}");
+    assert!(s.contains("stdio: python3 server.py"), "{s}");
+    assert!(s.contains("class: search = read_only"), "{s}");
+    assert!(s.contains("class: publish = external"), "{s}");
+    // Library-level checks: policy gate classes + target keys (Phase 5).
+    use harness::json::Json;
+    use harness::policy::{Decision, Policy, PolicyContext, ToolCallRequest};
+    use harness::types::{PermissionMode, Role, Tool};
+    let ctx = PolicyContext {
+        role: Role::Coder,
+        mode: PermissionMode::NonDestructive,
+        session: 1,
+        project_root: proj.clone(),
+        workspace_root: Some(proj.join("ws/repo")),
+        has_task_workspace: true,
+    };
+    let p = Policy::new(ctx);
+    // Allowed (auto in non-destructive): workspace write, read-only shell, check.
+    let w = ToolCallRequest::builtin(
+        Tool::Write,
+        Json::obj(vec![("path", Json::str("src/a.rs")), ("content", Json::str("x"))]),
+    );
+    assert!(matches!(p.check(&w), Decision::Allow));
+    assert!(matches!(p.check_shell("ls -la"), Decision::Allow));
+    // Denied (hard boundaries): forbidden git, destructive system ops, escape.
+    assert!(p.check_shell("git reset --hard").is_denied());
+    assert!(p.check_shell("rm -rf /").is_denied());
+    let escape = ToolCallRequest::builtin(
+        Tool::Write,
+        Json::obj(vec![("path", Json::str("../outside.txt")), ("content", Json::str("x"))]),
+    );
+    assert!(p.check(&escape).is_denied());
+    // Ask: shell command, network, rm inside workspace.
+    assert!(p.check_shell("cargo build").needs_ask());
+    assert!(p.check_shell("curl https://example.test").needs_ask());
+    assert!(p.check_shell("rm -rf target").needs_ask());
+    let _ = EnvLookup::from_pairs(&[]);
+    fs::remove_dir_all(&home).ok();
+    fs::remove_dir_all(&proj).ok();
+}

@@ -3,6 +3,7 @@
 //! Phase 1 foundation: config, environment expansion, secret redaction,
 //! logging, paths, and numbered sessions.  See `Plans/agentic-coding-harness-build-plan.md`.
 
+pub mod cancel;
 pub mod client;
 pub mod config;
 pub mod envfile;
@@ -11,7 +12,9 @@ pub mod http;
 pub mod json;
 pub mod locks;
 pub mod log;
+pub mod mcp;
 pub mod paths;
+pub mod policy;
 pub mod proc;
 pub mod redact;
 pub mod roles;

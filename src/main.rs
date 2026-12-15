@@ -21,6 +21,7 @@ use harness::error::{HarnessError, Result};
 use harness::json::Json;
 use harness::locks;
 use harness::log::Logger;
+use harness::mcp;
 use harness::paths::{self, HarnessPaths};
 use harness::redact::Redactor;
 use harness::roles::{self, RolePolicy};
@@ -107,6 +108,7 @@ fn run() -> Result<()> {
         "session" => cmd_session(&mut rt, &args[1..]),
         "chat" => cmd_chat(&mut rt, &args[1..]),
         "roles" => cmd_roles(&mut rt, &args[1..]),
+        "mcp" => cmd_mcp(&mut rt, &args[1..]),
         "workspace" => cmd_workspace(&mut rt, &args[1..]),
         "clean" => cmd_clean(&mut rt, &args[1..]),
         first if first.starts_with('-') => cmd_start(&mut rt, &args),
@@ -139,6 +141,7 @@ USAGE:
     harness clean [--session N] [--yes]      Prune task workspaces (asks first)
     harness roles [show <role>] [--project DIR]
                                     Show role capabilities and loaded instructions
+    harness mcp list [--discover]    List configured MCP servers (and their tools)
     harness chat <role> <message>   Send a prompt to an agent's model (streamed)
                                     --system TEXT   prepend a system message
                                     --no-stream     use the non-streaming call
@@ -655,6 +658,67 @@ fn cmd_roles(rt: &mut Runtime, args: &[String]) -> Result<()> {
         }
         Some(other) => Err(HarnessError::other(format!(
             "unknown 'roles {other}' (try: harness roles | harness roles show <role>)"
+        ))),
+    }
+}
+
+
+// ---------------------------------------------------------------------------
+// mcp (Phase 5: MCP server configuration and tool discovery)
+// ---------------------------------------------------------------------------
+
+fn cmd_mcp(rt: &mut Runtime, args: &[String]) -> Result<()> {
+    let sub = args.first().map(|s| s.as_str()).unwrap_or("list");
+    match sub {
+        "list" => {
+            let discover = args.iter().any(|a| a == "--discover");
+            let servers = mcp::load_servers(&rt.paths, &rt.env)?;
+            if servers.is_empty() {
+                println!(
+                    "no MCP servers configured (add entries to {})",
+                    rt.paths.mcp_servers_file().display()
+                );
+                return Ok(());
+            }
+            for s in &servers {
+                let transport = if s.is_stdio() {
+                    format!(
+                        "stdio: {} {}",
+                        s.command.clone().unwrap_or_default(),
+                        s.args.join(" ")
+                    )
+                } else {
+                    format!("url: {} (not supported in V1)", s.url.clone().unwrap_or_default())
+                };
+                println!(
+                    "server: {}  [{}]  timeout={}s",
+                    s.name,
+                    transport.trim(),
+                    s.timeout_seconds
+                );
+                for t in &s.tool_classes {
+                    println!("  class: {} = {}", t.tool, t.class.key());
+                }
+                if discover {
+                    match mcp::discover_tools(s, None) {
+                        Ok(tools) => {
+                            for t in &tools {
+                                println!(
+                                    "  tool: {} ({})  class={}",
+                                    t.name,
+                                    t.wire_name(),
+                                    t.class.map(|c| c.key()).unwrap_or("undeclared → ask")
+                                );
+                            }
+                        }
+                        Err(e) => println!("  (discovery failed: {})", rt.redactor.redact(&e.to_string())),
+                    }
+                }
+            }
+            Ok(())
+        }
+        other => Err(HarnessError::other(format!(
+            "unknown 'mcp {other}' (try: harness mcp list [--discover])"
         ))),
     }
 }
