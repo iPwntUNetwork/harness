@@ -1,0 +1,38 @@
+{
+  "baseline_native_default": [
+    {
+      "name": "mistral:7b",
+      "context_length": 32768,
+      "size_vram": 22392288050
+    }
+  ],
+  "openai_options_num_ctx_8192": [
+    {
+      "name": "mistral:7b",
+      "context_length": 32768,
+      "size_vram": 22392288050
+    }
+  ],
+  "openai_toplevel_num_ctx_8192": [
+    {
+      "name": "mistral:7b",
+      "context_length": 32768,
+      "size_vram": 22392288050
+    }
+  ],
+  "native_options_num_ctx_8192": [
+    {
+      "name": "mistral:7b",
+      "context_length": 8192,
+      "size_vram": 8903133756
+    }
+  ],
+  "openai_options_num_ctx_4096": [
+    {
+      "name": "mistral:7b",
+      "context_length": 32768,
+      "size_vram": 22392288050
+    }
+  ],
+  "after_unload": []
+}
