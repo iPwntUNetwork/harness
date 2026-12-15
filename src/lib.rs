@@ -20,11 +20,13 @@ pub mod paths;
 pub mod policy;
 pub mod proc;
 pub mod redact;
+pub mod repl;
 pub mod roles;
 pub mod session;
 pub mod sha256;
 pub mod toml;
 pub mod tools;
+pub mod ui;
 pub mod types;
 pub mod workspace;
 

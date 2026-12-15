@@ -159,32 +159,72 @@ impl CurlHttp {
         req: &HttpRequest,
         on_line: &mut dyn FnMut(&str) -> LineAction,
     ) -> Result<StreamResult, HttpError> {
+        self.send_streaming_cancel(req, on_line, None)
+    }
+
+    /// Like [`CurlHttp::send_streaming`], but also watches a cancellation flag
+    /// while waiting for lines: when it turns true the curl process is killed
+    /// immediately (dropping the connection cancels generation server-side),
+    /// even if the server has gone silent (e.g. a `/grind` deadline during a
+    /// long model wait).
+    pub fn send_streaming_cancel(
+        &self,
+        req: &HttpRequest,
+        on_line: &mut dyn FnMut(&str) -> LineAction,
+        cancel: Option<&crate::cancel::CancelFlag>,
+    ) -> Result<StreamResult, HttpError> {
         let tmp = TempFiles::new()?;
         let mut child = self.spawn(req, &tmp)?;
         let mut stop = false;
+        let mut cancelled = false;
         if let Some(stdout) = child.stdout.take() {
-            let mut reader = BufReader::new(stdout);
-            let mut buf = String::new();
+            // Read lines on a helper thread and forward them over a channel so
+            // the main thread can poll the cancellation flag at 50 ms.
+            let (tx, rx) = std::sync::mpsc::channel::<std::io::Result<String>>();
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(stdout);
+                loop {
+                    let mut buf = String::new();
+                    match reader.read_line(&mut buf) {
+                        Ok(0) => break,
+                        Ok(_) => {
+                            if tx.send(Ok(buf)).is_err() {
+                                break;
+                            }
+                        }
+                        Err(e) => {
+                            let _ = tx.send(Err(e));
+                            break;
+                        }
+                    }
+                }
+            });
             loop {
-                buf.clear();
-                match reader.read_line(&mut buf) {
-                    Ok(0) => break,
-                    Ok(_) => {
+                if let Some(c) = cancel {
+                    if c.is_cancelled() {
+                        cancelled = true;
+                        break;
+                    }
+                }
+                match rx.recv_timeout(std::time::Duration::from_millis(50)) {
+                    Ok(Ok(buf)) => {
                         let line = buf.trim_end_matches(['\n', '\r']);
                         if !line.is_empty() && on_line(line) == LineAction::Stop {
                             stop = true;
                             break;
                         }
                     }
-                    Err(e) => {
+                    Ok(Err(e)) => {
                         let _ = child.kill();
                         let _ = child.wait();
                         return Err(HttpError::Io(format!("read curl stdout: {e}")));
                     }
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
                 }
             }
         }
-        if stop {
+        if stop || cancelled {
             let _ = child.kill();
             let _ = child.wait();
             return Err(HttpError::Cancelled);

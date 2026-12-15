@@ -1163,3 +1163,225 @@ fn mcp_list_shows_configured_servers_and_classes() {
     fs::remove_dir_all(&home).ok();
     fs::remove_dir_all(&proj).ok();
 }
+
+// ---------------------------------------------------------------------------
+// Phase 7: interactive REPL, slash commands, /grind monotonic deadline
+// ---------------------------------------------------------------------------
+
+#[test]
+fn repl_commands_help_mode_status_sessions_quit() {
+    let home = fresh_home("repl-basic");
+    let proj = project_dir("repl-basic");
+    assert!(run(&home, &proj, &["init"]).status.success());
+    let out = run_stdin(
+        &home,
+        &proj,
+        &["--repl"],
+        "/help\n/mode ask\n/status\n/sessions\n/bogus\n/quit\n",
+    );
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    let s = stdout(&out);
+    assert!(s.contains("/grind <duration>"), "{s}");
+    assert!(s.contains("/goal <text>"), "{s}");
+    assert!(s.contains("mode: ask"), "{s}");
+    assert!(s.contains("session: 1"), "{s}");
+    assert!(s.contains("deadline: none"), "{s}");
+    assert!(s.contains("* 1: status=active"), "{s}");
+    assert!(s.contains("unknown command /bogus"), "{s}");
+    // The session mode change is session-local and persisted.
+    let meta = fs::read_to_string(home.join("sessions/1/meta.json")).unwrap();
+    assert!(meta.contains("\"mode\": \"ask\""), "{meta}");
+    fs::remove_dir_all(&home).ok();
+    fs::remove_dir_all(&proj).ok();
+}
+
+#[test]
+fn repl_grind_rejects_bad_duration_and_reports_error() {
+    let home = fresh_home("repl-grindbad");
+    let proj = project_dir("repl-grindbad");
+    assert!(run(&home, &proj, &["init"]).status.success());
+    let out = run_stdin(
+        &home,
+        &proj,
+        &["--repl"],
+        "/grind 5\n/grind 0s\n/grind 25h\n/grind abc\n/quit\n",
+    );
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    let s = stdout(&out);
+    assert_eq!(s.matches("error:").count(), 4, "{s}");
+    assert!(!s.contains("[grind] deadline in"), "{s}");
+    fs::remove_dir_all(&home).ok();
+    fs::remove_dir_all(&proj).ok();
+}
+
+#[test]
+fn repl_grind_deadline_stops_an_endless_model_stream() {
+    // Endless NDJSON stream from the mock: without the monotonic deadline the
+    // run would never finish.
+    let route = format!(
+        r#"{{"method":"POST","path":"/api/chat","content_type":"application/x-ndjson","fixture":{},"chunk_delay_ms":80,"endless":true}}"#,
+        common::fixture("native_stream_chat.txt")
+    );
+    let mock = common::Mock::start(&route);
+    let home = fresh_home("repl-grind");
+    let proj = project_dir("repl-grind");
+    fs::create_dir_all(&home).unwrap();
+    fs::write(
+        home.join("config.toml"),
+        format!(
+            "[agents.manager]\nbase_url = \"{}\"\nprotocol = \"native\"\nmodel = \"mistral:7b\"\nmax_output_tokens = 64\n",
+            mock.base_url
+        ),
+    )
+    .unwrap();
+    assert!(run(&home, &proj, &["init"]).status.success());
+    let t0 = std::time::Instant::now();
+    let out = run_stdin(&home, &proj, &["--repl", "--yes"], "/grind 2s\n");
+    let elapsed = t0.elapsed();
+    assert!(out.status.success(), "stderr: {}\nstdout: {}", stderr(&out), stdout(&out));
+    let s = stdout(&out);
+    // The deadline fired: run stopped, and no second model call was made.
+    assert!(s.contains("(stopped: deadline)"), "{s}");
+    assert!(s.contains("[stopped] deadline"), "{s}");
+    assert!(
+        elapsed < std::time::Duration::from_secs(15),
+        "run did not stop at the deadline ({elapsed:?})"
+    );
+    // /grind 2s == /grind 2s monotonic; sanity-check the event log recorded it.
+    let events = fs::read_to_string(home.join("sessions/1/events.jsonl")).unwrap();
+    assert!(events.contains("\"kind\":\"cancelled\"") || events.contains("\"kind\": \"cancelled\""), "{events}");
+    assert!(events.contains("deadline"), "{events}");
+    fs::remove_dir_all(&home).ok();
+    fs::remove_dir_all(&proj).ok();
+}
+
+#[test]
+fn repl_cancel_during_inflight_run_stops_promptly() {
+    use harness::config::Config;
+    use harness::paths::{ensure_dir_private, HarnessPaths};
+    use harness::redact::Redactor;
+    use harness::repl::{Repl, ReplOptions};
+    use harness::session::SessionStore;
+    use harness::toml::EnvLookup;
+    use harness::types::PermissionMode;
+
+    let route = format!(
+        r#"{{"method":"POST","path":"/api/chat","content_type":"application/x-ndjson","fixture":{},"chunk_delay_ms":80,"endless":true}}"#,
+        common::fixture("native_stream_chat.txt")
+    );
+    let mock = common::Mock::start(&route);
+    let home = fresh_home("repl-cancel");
+    let proj = project_dir("repl-cancel");
+    fs::create_dir_all(&home).unwrap();
+    fs::write(
+        home.join("config.toml"),
+        format!(
+            "[agents.manager]\nbase_url = \"{}\"\nprotocol = \"native\"\nmodel = \"mistral:7b\"\nmax_output_tokens = 64\n",
+            mock.base_url
+        ),
+    )
+    .unwrap();
+    assert!(run(&home, &proj, &["init"]).status.success());
+
+    let paths = HarnessPaths::at(home.clone());
+    ensure_dir_private(&paths.sessions_dir()).unwrap();
+    let redactor = Redactor::new();
+    let store = SessionStore::new(paths.clone(), redactor.clone());
+    let meta = store.create(&proj, PermissionMode::NonDestructive).unwrap();
+    let env = EnvLookup::from_pairs(&[]);
+    let cfg = Config::load(&paths.config_file(), &env).unwrap();
+    let mut repl = Repl::new(
+        paths.clone(),
+        env,
+        redactor,
+        cfg,
+        store,
+        meta.id,
+        fs::canonicalize(&proj).unwrap(),
+        PermissionMode::NonDestructive,
+        Some("endless".into()),
+        ReplOptions {
+            auto_yes: true,
+            json: false,
+            interactive: false,
+        },
+    );
+    // Script: start a run, then `/cancel` while the stream is still flowing,
+    // then `/quit` once the run returns.
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    let tx2 = tx.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let _ = tx.send("/cancel".to_string());
+        std::thread::sleep(std::time::Duration::from_millis(2500));
+        let _ = tx.send("/quit".to_string());
+    });
+    let _ = tx2.send("please do the endless task".to_string());
+    let mut out: Vec<u8> = Vec::new();
+    let t0 = std::time::Instant::now();
+    let end = repl.run_from_channel(rx, &mut out).unwrap();
+    let elapsed = t0.elapsed();
+    let s = String::from_utf8_lossy(&out);
+    assert!(matches!(end, harness::repl::LoopEnd::Quit), "{s}");
+    assert!(s.contains("[cancel]"), "{s}");
+    assert!(s.contains("(stopped: cancelled)"), "expected stopped note: {s}");
+    assert!(elapsed < std::time::Duration::from_secs(10), "cancel took {elapsed:?}");
+    // The stream was actually dropped: the mock saw the request, and curl was
+    // killed before the endless stream could finish (there is no second call).
+    let reqs = mock.requests();
+    assert_eq!(reqs.len(), 1, "expected exactly one model request, got {}", reqs.len());
+    fs::remove_dir_all(&home).ok();
+    fs::remove_dir_all(&proj).ok();
+}
+
+#[test]
+fn repl_ignore_then_sends_text_to_manager_with_mock() {
+    // Scripted non-interactive REPL against the mock: a `/goal` command runs
+    // the Manager loop; with no tools configured in the fixture response the
+    // model replies with plain text and the run completes.
+    let route = common::route(
+        "/api/chat",
+        "native_stream_chat.txt",
+        "application/x-ndjson",
+    );
+    let mock = common::Mock::start(&route);
+    let home = fresh_home("repl-goal");
+    let proj = project_dir("repl-goal");
+    fs::create_dir_all(&home).unwrap();
+    fs::write(
+        home.join("config.toml"),
+        format!(
+            "[agents.manager]\nbase_url = \"{}\"\nprotocol = \"native\"\nmodel = \"mistral:7b\"\nmax_output_tokens = 64\n",
+            mock.base_url
+        ),
+    )
+    .unwrap();
+    assert!(run(&home, &proj, &["init"]).status.success());
+    let out = run_stdin(&home, &proj, &["--repl", "--yes"], "/goal say pong\n/quit\n");
+    assert!(out.status.success(), "stderr: {}\nstdout: {}", stderr(&out), stdout(&out));
+    let s = stdout(&out);
+    assert!(s.contains("goal: say pong"), "{s}");
+    assert!(s.contains("[done] status="), "{s}");
+    // The Manager request included its role tools (verify_diff/delegate_coder).
+    let reqs = mock.requests();
+    assert_eq!(reqs.len(), 1);
+    let body = common::req_json(&reqs[0]);
+    let names: Vec<String> = body
+        .get("tools")
+        .and_then(|t| t.as_arr())
+        .map(|a| {
+            a.iter()
+                .filter_map(|t| {
+                    t.get("function")
+                        .and_then(|f| f.get("name"))
+                        .and_then(|n| n.as_str())
+                        .map(|s| s.to_string())
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(names.contains(&"delegate_coder".to_string()), "{names:?}");
+    assert!(!names.contains(&"write".to_string()), "{names:?}");
+    fs::remove_dir_all(&home).ok();
+    fs::remove_dir_all(&proj).ok();
+}

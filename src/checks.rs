@@ -66,6 +66,8 @@ pub struct CheckResult {
     pub exit_code: i32,
     pub duration_ms: u64,
     pub timed_out: bool,
+    /// True when a `/cancel` or `/grind` deadline killed the process group.
+    pub cancelled: bool,
     pub stdout_tail: String,
     pub stderr_tail: String,
     /// True when stdout or stderr was cut to the tail window.
@@ -74,7 +76,7 @@ pub struct CheckResult {
 
 impl CheckResult {
     pub fn success(&self) -> bool {
-        self.exit_code == 0 && !self.timed_out
+        self.exit_code == 0 && !self.timed_out && !self.cancelled
     }
 
     pub fn to_json(&self) -> Json {
@@ -87,6 +89,7 @@ impl CheckResult {
             ("exit_code", Json::int(self.exit_code as i64)),
             ("duration_s", Json::Num(self.duration_ms as f64 / 1000.0)),
             ("timed_out", Json::bool(self.timed_out)),
+            ("cancelled", Json::bool(self.cancelled)),
             ("stdout_tail", Json::str(&self.stdout_tail)),
             ("stderr_tail", Json::str(&self.stderr_tail)),
             ("truncated", Json::bool(self.truncated)),
@@ -101,6 +104,8 @@ impl CheckResult {
             self.name,
             if self.timed_out {
                 "TIMEOUT".to_string()
+            } else if self.cancelled {
+                "CANCELLED".to_string()
             } else if self.exit_code == 0 {
                 "ok".to_string()
             } else {
@@ -124,62 +129,16 @@ pub fn tail_chars(s: &str, max_chars: usize) -> (String, bool) {
 }
 
 /// Run one configured check in `cwd` (argv form, no shell interpolation).
+///
+/// When `cancel` turns true (or its `/grind` deadline passes) the whole child
+/// process group is killed immediately; the partial output is preserved.
 pub fn run_check(check: &Check, cwd: &Path, cancel: Option<&crate::cancel::CancelFlag>) -> CheckResult {
     let prog = &check.command[0];
     let args: Vec<String> = check.command[1..].to_vec();
     let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
     let timeout = Duration::from_secs(check.timeout_seconds.max(1));
     let started = std::time::Instant::now();
-    // Cancellation: run in a helper thread when a flag is supplied so the
-    // polling loop can abort early; otherwise a straight timeout call.
-    let out = match cancel {
-        None => run_with_timeout(prog, &arg_refs, Some(cwd), timeout),
-        Some(flag) => {
-            let (tx, rx) = std::sync::mpsc::channel();
-            let prog_owned = prog.clone();
-            let args_owned = args.clone();
-            let cwd_owned = cwd.to_path_buf();
-            std::thread::spawn(move || {
-                let refs: Vec<&str> = args_owned.iter().map(|s| s.as_str()).collect();
-                let r = run_with_timeout(&prog_owned, &refs, Some(&cwd_owned), timeout);
-                let _ = tx.send(r);
-            });
-            let deadline = started + timeout + Duration::from_secs(2);
-            loop {
-                if flag.is_cancelled() {
-                    break Ok(crate::proc::ProcOutput {
-                        exit_code: -1,
-                        stdout: String::new(),
-                        stdout_bytes: Vec::new(),
-                        stderr: "cancelled".into(),
-                        timed_out: false,
-                        duration_ms: started.elapsed().as_millis() as u64,
-                    });
-                }
-                match rx.recv_timeout(Duration::from_millis(50)) {
-                    Ok(r) => break r,
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                        if std::time::Instant::now() >= deadline {
-                            break Ok(crate::proc::ProcOutput {
-                                exit_code: -1,
-                                stdout: String::new(),
-                                stdout_bytes: Vec::new(),
-                                stderr: "check thread did not finish".into(),
-                                timed_out: true,
-                                duration_ms: started.elapsed().as_millis() as u64,
-                            });
-                        }
-                    }
-                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                        break Err(std::io::Error::new(
-                            std::io::ErrorKind::Other,
-                            "check thread panicked",
-                        ))
-                    }
-                }
-            }
-        }
-    };
+    let out = crate::proc::run_with_cancel(prog, &arg_refs, Some(cwd), timeout, cancel);
     match out {
         Ok(o) => {
             let (so, t1) = tail_chars(&o.stdout, TAIL_CHARS);
@@ -190,6 +149,7 @@ pub fn run_check(check: &Check, cwd: &Path, cancel: Option<&crate::cancel::Cance
                 exit_code: o.exit_code,
                 duration_ms: o.duration_ms,
                 timed_out: o.timed_out,
+                cancelled: o.cancelled,
                 stdout_tail: so,
                 stderr_tail: se,
                 truncated: t1 || t2,
@@ -201,6 +161,7 @@ pub fn run_check(check: &Check, cwd: &Path, cancel: Option<&crate::cancel::Cance
             exit_code: -1,
             duration_ms: started.elapsed().as_millis() as u64,
             timed_out: false,
+            cancelled: false,
             stdout_tail: String::new(),
             stderr_tail: format!("could not start check: {e}"),
             truncated: false,
@@ -561,6 +522,8 @@ command = ["true"]
         let r = run_check(&slow2, &dir, Some(&flag));
         assert!(t0.elapsed() < Duration::from_secs(3));
         assert!(!r.success());
+        assert!(r.cancelled, "{r:?}");
+        assert!(r.summary_line().contains("CANCELLED"), "{}", r.summary_line());
         let _ = fs::remove_dir_all(&dir);
     }
 

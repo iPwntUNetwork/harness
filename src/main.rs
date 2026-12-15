@@ -21,7 +21,7 @@ use harness::error::{HarnessError, Result};
 use harness::json::Json;
 use harness::locks;
 use harness::log::Logger;
-use harness::agent::{ApprovalPrompt, Ui};
+use harness::repl::{Repl, ReplOptions};
 use harness::mcp;
 use harness::orchestrator::{Orchestrator, RunOptions};
 use harness::paths::{self, HarnessPaths};
@@ -126,7 +126,7 @@ fn print_help() {
         "harness {VERSION} — terminal-first agentic coding harness
 
 USAGE:
-    harness [--mode auto|ask|non-destructive] [--session N] [--goal TEXT]
+    harness [--mode auto|ask|non-destructive] [--session N] [--goal TEXT] [--repl] [--json]
     harness init                    Create ~/.harness layout (idempotent)
     harness config check            Validate config.toml and show a summary
     harness session new             Create a numbered session for the current directory
@@ -378,9 +378,19 @@ fn cmd_start(rt: &mut Runtime, args: &[String]) -> Result<()> {
     let mut session_id: Option<u32> = None;
     let mut goal: Option<String> = None;
     let mut yes = false;
+    let mut repl_flag = false;
+    let mut json_flag = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "--repl" => {
+                repl_flag = true;
+                i += 1;
+            }
+            "--json" => {
+                json_flag = true;
+                i += 1;
+            }
             "--mode" => {
                 let v = args
                     .get(i + 1)
@@ -492,9 +502,62 @@ fn cmd_start(rt: &mut Runtime, args: &[String]) -> Result<()> {
             ("mode", Json::str(meta.mode.key())),
         ],
     );
-    // The CLI process is short-lived: release the lock on exit.
+    // Enter the interactive line-oriented session loop when attached to a
+    // terminal (or when `--repl` is passed explicitly, e.g. piped tests).
+    let stdin_is_tty = is_tty(0);
+    if stdin_is_tty || repl_flag {
+        let mut repl = Repl::new(
+            rt.paths.clone(),
+            rt.env.clone(),
+            rt.redactor.clone(),
+            cfg,
+            store.clone(),
+            meta.id,
+            std::path::PathBuf::from(&meta.project_root),
+            meta.mode,
+            goal.clone().or_else(|| meta.note.clone()),
+            ReplOptions {
+                auto_yes: yes,
+                json: json_flag,
+                interactive: stdin_is_tty,
+            },
+        );
+        // Commands arrive on a channel from a stdin reader thread so the main
+        // thread can serve `/cancel` and `/status` while work is in flight.
+        let (cmd_tx, cmd_rx) = std::sync::mpsc::channel::<String>();
+        std::thread::spawn(move || {
+            let stdin = std::io::stdin();
+            let mut reader = stdin.lock();
+            let mut line = String::new();
+            loop {
+                line.clear();
+                match reader.read_line(&mut line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        if cmd_tx.send(line.clone()).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+        let mut out = std::io::stdout();
+        let result = repl.run_from_channel(cmd_rx, &mut out);
+        let _ = locks::release(&rt.paths, std::path::Path::new(&meta.project_root), meta.id);
+        return result.map(|_| ());
+    }
+    // Non-interactive invocation (no TTY): show status and exit. The CLI
+    // process is short-lived: release the lock on exit.
     let _ = locks::release(&rt.paths, std::path::Path::new(&meta.project_root), meta.id);
     Ok(())
+}
+
+/// True when the given file descriptor is a terminal (libc `isatty`).
+fn is_tty(fd: i32) -> bool {
+    extern "C" {
+        fn isatty(fd: i32) -> i32;
+    }
+    unsafe { isatty(fd) == 1 }
 }
 
 /// Ask a yes/no question on stdin; only an explicit `y` confirms.
@@ -589,7 +652,7 @@ fn print_session_open_summary(rt: &Runtime, cfg: &Config, store: &SessionStore, 
         }
         _ => {}
     }
-    println!("note: the interactive orchestration loop arrives in later phases; this command created/resumed the session record.");
+    println!("type /help in the session for commands (/goal, /grind <duration>, /plan, /session <n>, /status, /cancel).");
 }
 
 
@@ -733,176 +796,8 @@ fn cmd_mcp(rt: &mut Runtime, args: &[String]) -> Result<()> {
 // run (Phase 6: orchestrator — Planner, Manager → Coder, verification)
 // ---------------------------------------------------------------------------
 
-/// Plain-text or JSON event-line UI for `harness run`.
-struct CliUi {
-    json: bool,
-    auto_yes: bool,
-    role: harness::types::Role,
-}
-
-impl Ui for CliUi {
-    fn event(&mut self, kind: &str, fields: Json) {
-        if self.json {
-            let mut obj = fields.clone();
-            if !matches!(obj, Json::Obj(_)) {
-                obj = Json::obj(vec![("value", obj)]);
-            }
-            obj.set("event", Json::str(kind));
-            println!("{}", obj.to_string_compact());
-            return;
-        }
-        match kind {
-            "assistant_thinking" => eprint!("[thinking…]"),
-            "tool_call" => {
-                let role = fields.get("role").and_then(|v| v.as_str()).unwrap_or("");
-                let tool = fields.get("tool").and_then(|v| v.as_str()).unwrap_or("");
-                let args = fields.get("args").and_then(|v| v.as_str()).unwrap_or("");
-                println!(
-                    "[tool] {role}: {tool} {}",
-                    harness::agent::truncate_for_event(args)
-                );
-            }
-            "tool_result" => {
-                let tool = fields.get("tool").and_then(|v| v.as_str()).unwrap_or("");
-                let ok = fields.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
-                let summary = fields.get("summary").and_then(|v| v.as_str()).unwrap_or("");
-                let denied = fields.get("denied").and_then(|v| v.as_bool()).unwrap_or(false);
-                println!(
-                    "  {} {tool}: {}",
-                    if denied { "denied" } else if ok { "ok" } else { "failed" },
-                    harness::agent::truncate_for_event(summary)
-                );
-            }
-            "delegation" => {
-                let n = fields.get("n").and_then(|v| v.as_u64()).unwrap_or(0);
-                let task = fields.get("task").and_then(|v| v.as_str()).unwrap_or("");
-                println!("[delegate #{n}] task '{task}'");
-            }
-            "check_start" => {
-                let name = fields.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                println!("[check] running {name}…");
-            }
-            "check_result" => {
-                let name = fields.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                let code = fields.get("exit_code").and_then(|v| v.as_i64()).unwrap_or(-1);
-                let ok = fields.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
-                println!(
-                    "[check] {name}: {}",
-                    if ok { "ok".to_string() } else { format!("exit {code}") }
-                );
-            }
-            "promotion_plan" => {
-                let changes = fields
-                    .get("changes")
-                    .and_then(|v| v.as_arr())
-                    .map(|a| a.len())
-                    .unwrap_or(0);
-                let conflicts = fields
-                    .get("conflicts")
-                    .and_then(|v| v.as_arr())
-                    .map(|a| a.len())
-                    .unwrap_or(0);
-                println!("[promotion] {changes} change(s), {conflicts} conflict(s)");
-            }
-            "promotion" => {
-                let applied = fields
-                    .get("applied")
-                    .and_then(|v| v.as_arr())
-                    .map(|a| a.len())
-                    .unwrap_or(0);
-                println!("[promotion] applied {applied} file(s)");
-            }
-            "repair_cap_reached" => println!("[repair] cap reached — reporting blocked"),
-            "workspace_created" => {
-                let wd = fields.get("work_dir").and_then(|v| v.as_str()).unwrap_or("");
-                println!("[workspace] {wd}");
-            }
-            _ => {}
-        }
-    }
-
-    fn delta(&mut self, role: harness::types::Role, text: &str) {
-        if !self.json {
-            if self.role != role {
-                // Role switched (e.g. Manager → Coder); start a new line.
-                self.role = role;
-                println!();
-            }
-            print!("{}", text);
-            use std::io::Write as _;
-            let _ = std::io::stdout().flush();
-        }
-    }
-
-    fn approve(&mut self, prompt: &ApprovalPrompt) -> harness::policy::Answer {
-        if self.json {
-            // JSON mode never blocks on stdin: treat as no unless auto-yes.
-            let answer = if self.auto_yes {
-                harness::policy::Answer::Yes
-            } else {
-                harness::policy::Answer::No
-            };
-            println!(
-                "{}",
-                Json::obj(vec![
-                    ("event", Json::str("approval_prompt")),
-                    ("role", Json::str(prompt.role.key())),
-                    ("tool", Json::str(&prompt.tool)),
-                    ("target", Json::str(&prompt.target)),
-                    ("class", Json::str(prompt.class)),
-                    ("can_always", Json::bool(prompt.can_always)),
-                    (
-                        "answer",
-                        Json::str(match answer {
-                            harness::policy::Answer::Yes | harness::policy::Answer::YesOnce => "y",
-                            harness::policy::Answer::No => "n",
-                            harness::policy::Answer::Always => "a",
-                        })
-                    ),
-                ])
-                .to_string_compact()
-            );
-            return answer;
-        }
-        if self.auto_yes {
-            return harness::policy::Answer::Yes;
-        }
-        let opts = if prompt.can_always { "[y/N/a]" } else { "[y/N]" };
-        let q = format!(
-            "approve {} {} '{}' ({}) {}? ",
-            prompt.role.key(),
-            prompt.tool,
-            harness::agent::truncate_for_event(&prompt.target),
-            prompt.class,
-            opts
-        );
-        loop {
-            print!("{q}");
-            let _ = std::io::stdout().flush();
-            let mut line = String::new();
-            match std::io::stdin().read_line(&mut line) {
-                Ok(0) => return harness::policy::Answer::No, // EOF → deny
-                Ok(_) => {}
-                Err(_) => return harness::policy::Answer::No,
-            }
-            let t = line.trim().to_ascii_lowercase();
-            if t.is_empty() || t == "n" || t == "no" {
-                return harness::policy::Answer::No;
-            }
-            if t == "y" || t == "yes" {
-                return harness::policy::Answer::Yes;
-            }
-            if t == "a" || t == "always" {
-                if prompt.can_always {
-                    return harness::policy::Answer::Always;
-                }
-                eprintln!("'always' is not offered for {} actions", prompt.class);
-                continue;
-            }
-            eprintln!("please answer y, n{}", if prompt.can_always { " or a" } else { "" });
-        }
-    }
-}
+/// UI for `harness run`: the shared line/JSON activity view.
+type CliUi = harness::ui::LineUi;
 
 fn cmd_run(rt: &mut Runtime, args: &[String]) -> Result<()> {
     let mut role: Option<Role> = None;
@@ -991,11 +886,7 @@ fn cmd_run(rt: &mut Runtime, args: &[String]) -> Result<()> {
         options,
     )?;
     orch.load_approvals()?;
-    let mut ui = CliUi {
-        json: json_out,
-        auto_yes: yes,
-        role,
-    };
+    let mut ui = CliUi::new(json_out, yes);
 
     let result: Result<()> = (|| {
         match role {

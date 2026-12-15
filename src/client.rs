@@ -1142,20 +1142,45 @@ impl ModelClient {
         req: &ChatRequest,
         on_event: &mut dyn FnMut(&StreamEvent) -> bool,
     ) -> Result<ChatResponse, ChatError> {
+        self.chat_stream_events_cancel(req, on_event, None)
+    }
+
+    /// Like [`ModelClient::chat_stream_events`], but also aborts an in-flight
+    /// request when `cancel` turns true (used by `/grind` deadlines and
+    /// `/cancel`). Clamps the HTTP timeout to the remaining deadline so curl
+    /// itself cannot outlive the budget.
+    pub fn chat_stream_events_cancel(
+        &self,
+        req: &ChatRequest,
+        on_event: &mut dyn FnMut(&StreamEvent) -> bool,
+        cancel: Option<&crate::cancel::CancelFlag>,
+    ) -> Result<ChatResponse, ChatError> {
         let payload = match self.cfg.protocol {
             Protocol::Native => native_request_body(req, true),
             Protocol::OpenAi => openai_request_body(req, true),
         };
-        let http_req = self.build_http(&payload);
+        let mut http_req = self.build_http(&payload);
+        if let Some(flag) = cancel {
+            if let Some(rem) = flag.remaining() {
+                let secs = (rem.as_secs_f32().ceil() as u64).max(1);
+                http_req.timeout_secs = http_req.timeout_secs.min(secs);
+            }
+        }
         let mut acc = self.accumulator_for(&req.model);
         // Three stop reasons: the caller cancelled; a line failed to parse or
         // carried an error object (status classification happens afterwards);
         // or the stream finished normally.
         let mut caller_cancelled = false;
         let mut errored = false;
-        let stream_result = self.http.send_streaming(&http_req, &mut |line| {
+        let stream_result = self.http.send_streaming_cancel(&http_req, &mut |line| {
             if caller_cancelled {
                 return LineAction::Stop;
+            }
+            if let Some(flag) = cancel {
+                if flag.is_cancelled() {
+                    caller_cancelled = true;
+                    return LineAction::Stop;
+                }
             }
             if errored {
                 // Keep draining so curl exits normally and the HTTP status is
@@ -1180,11 +1205,15 @@ impl ModelClient {
                     LineAction::Continue
                 }
             }
-        });
+        }, cancel);
         if caller_cancelled {
             return Err(ChatError::Cancelled);
         }
-        let sr = stream_result.map_err(map_http_error)?;
+        let sr = match stream_result {
+            Ok(sr) => sr,
+            Err(HttpError::Cancelled) => return Err(ChatError::Cancelled),
+            Err(e) => return Err(map_http_error(e)),
+        };
         if sr.status < 200 || sr.status >= 300 {
             // Error bodies (native `{"error":"…"}` / openai `{"error":{…}}`)
             // are classified by HTTP status, not as protocol errors.
