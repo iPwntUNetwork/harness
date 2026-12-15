@@ -1,8 +1,8 @@
 # Agentic Coding Harness — Build Plan
 
-> **Status:** Living plan — Phase 0 decisions confirmed (2026-12-15) except **one open point**: auto-promotion under Auto approval (see §4/§9). No implementation has started.
+> **Status:** Living plan — **Phase 0 complete**: all product and safety decisions confirmed (2026-12-15). Implementation ready to start at Phase 1 on user's go.
 > **Last updated:** 2026-12-15
-> **Current phase:** Phase 0 complete pending the Auto-approval promotion decision. Detailed evidence and rationale: `Plans/phase-0-decisions.md`; raw endpoint probes: `probes/results/`.
+> **Current phase:** Phase 0 done → next is Phase 1 (Rust foundation and persistent config). Detailed evidence and rationale: `Plans/phase-0-decisions.md`; raw endpoint probes: `probes/results/`.
 > **Purpose:** Evolve this plan as decisions are made. Items labelled **Proposed** are recommendations, not confirmed requirements.
 
 ## 1. Project goal
@@ -77,7 +77,6 @@ The runtime must enforce role boundaries and permission choices. `AGENTS.md` and
   - workspace git write → the git subcommand scoped to the task workspace;
   - promotion → the exact file path.
 - `A` is **never offered** for deploy/publish commands, out-of-bounds writes, destructive system ops, or forbidden git operations (§6).
-- **Open point:** whether successful changes are promoted automatically under Auto approval (see §4 and §9).
 
 ### Modes
 
@@ -139,12 +138,12 @@ The runtime must enforce role boundaries and permission choices. `AGENTS.md` and
 7. **Promotion (harness-owned; Manager never triggers file writes):**
    - Compute the task diff vs the baseline snapshot.
    - In **Ask first** and **Non-destructive**: show the diff summary and per-file list, then ask `Y/N/A` per file (`A` = exact path, session-scoped).
-   - In **Auto approval**: *(OPEN — see below)*.
+   - In **Auto approval**: apply the verified diff automatically after verification passes (no prompt). Conflicts always prompt instead of overwriting. A pre-write backup of any overwritten file is kept under `~/.harness/workspaces/<session>/<task>/backup/`.
    - Conflict detection: if the user's original changed since the baseline for any affected file/hunk, do **not** clobber — report the conflict and ask the user in every mode.
    - Non-Git / new files: copy with a pre-write backup of any overwritten file under `~/.harness/workspaces/<session>/<task>/backup/`.
 8. **Baseline record:** store `{project_root, head_commit (if git), file list + hashes of changed/untracked files, timestamp}` with the session so conflict detection is possible later.
 
-**Open point (pending user answer):** whether successful changes are applied automatically under Auto approval after verification passes, or whether promotion always prompts once (diff shown, per-file `Y/N/A`).
+**Confirmed promotion summary:** Auto approval → auto-apply after verification (conflict → prompt, never clobber; backup kept). Ask first / Non-destructive → show diff and ask per file (`Y/N/A`; `A` = exact path, session-scoped). The Manager never triggers promotion itself.
 
 ## 5. Manager verification contract (CONFIRMED)
 
@@ -177,7 +176,7 @@ Permission prompts are separate from capability boundaries. Role capabilities an
 | 9 | Remote git writes: `git push`, force-push, tag push | external-destructive | **ask** (force-push denied unless explicitly approved per call) |
 | 10 | Deploy/publish/release commands | external-destructive | **ask** (never auto) |
 | 11 | MCP tool call | per MCP tool declaration (`read_only`, `write`, `external`); undeclared defaults to **ask** | ask auto only if declared `read_only` |
-| 12 | Promote/apply changes to the user's project | promotion | **ask** per file (Auto approval outcome open — §4) |
+| 12 | Promote/apply changes to the user's project | promotion | **ask** per file in Ask first / Non-destructive; auto after verification passes in Auto approval (conflicts always prompt — §4) |
 | 13 | Write outside the task workspace (home dir, `/etc`, other projects) | out-of-bounds | **deny** (hard boundary, not a prompt) |
 | 14 | Destructive system ops (`rm -rf /`-style, `chmod`/`chown` outside workspace, `systemctl`, killing foreign processes) | destructive | **deny** by default; never auto in any mode |
 | 15 | `git reset --hard`, `git clean -[fdx]`, `git checkout -- .`, `git restore .`, `git stash`, `git branch -D`, history rewrites | forbidden-git | **deny** in all modes by default (policy override requires explicit config) |
@@ -217,15 +216,11 @@ One active Coder per session at a time (confirmed V1 simplification).
 
 ## 9. Open decisions
 
-Only one decision remains open from Phase 0:
-
-1. **Promotion under Auto approval:** after verification passes, should the harness apply the task-workspace changes back into the user's project automatically (conflicts always prompt), or should it still show the diff and ask once (`Y/N/A` per file) even in Auto approval? See §4.
-
-Everything else in the Phase 0 specification is resolved and recorded in §2–§7 of this plan and in `Plans/phase-0-decisions.md` (detailed rationale and endpoint evidence in §A–§G there).
+**None.** All Phase 0 decisions are confirmed and recorded in §2–§7 of this plan (and in `Plans/phase-0-decisions.md` §A–§H). The last open item — promotion under Auto approval — was confirmed as **Option A: auto-promote the verified diff after verification passes; conflicts always prompt and never overwrite** (§4).
 
 ## 10. Implementation phases
 
-### Phase 0 — finish product and safety contract — DONE (one point open)
+### Phase 0 — finish product and safety contract — DONE
 
 - Confirm the open workspace, verification, and permission designs. ✅
 - Write a role/tool capability matrix and destructive-action table. ✅ (§6)
@@ -293,4 +288,4 @@ Everything else in the Phase 0 specification is resolved and recorded in §2–�
 
 ## 12. Current next step
 
-Phase 0 is complete except the **Auto-approval promotion** question (§9.1). Once the user answers it, record the answer in §4/§6 and start **Phase 1** (Rust foundation and persistent config). Do not begin implementation until the user confirms.
+Phase 0 is complete — all decisions confirmed (see §2–§7). Start **Phase 1** (Rust foundation and persistent config): Cargo project + CLI skeleton, `~/.harness` layout and permissions, TOML config loading with `${VAR}` expansion and `.env`, redaction, structured logging, and tests. Begin when the user gives the go-ahead.

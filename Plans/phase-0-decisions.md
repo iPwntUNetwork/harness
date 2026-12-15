@@ -1,11 +1,11 @@
 # Phase 0 Decisions — Agentic Coding Harness
 
-> **Status:** Confirmed 2026-12-15 except **§C6 / §H.3** (promotion under Auto approval — awaiting answer). Accepted decisions are merged into `Plans/agentic-coding-harness-build-plan.md` §2–§7.
+> **Status:** **All confirmed 2026-12-15** — including §C6/§H.3 (Option A: auto-promote under Auto approval; conflicts prompt). Confirmed decisions merged into `Plans/agentic-coding-harness-build-plan.md` §2–§7.
 > **Date:** 2026-12-15
 > **Companion to:** `Plans/agentic-coding-harness-build-plan.md`
 > **Verified evidence:** `probes/results/` (raw probe output from the live endpoint)
 
-This document closes out Phase 0. Section A is **verified fact** (probed against the live endpoint). Sections C–G are **concrete proposals** awaiting the user's confirmation (each ends with a one-line decision request listed in section H).
+This document closes out Phase 0. Section A is **verified fact** (probed against the live endpoint). Sections C–G were proposals, all **confirmed** by the user on 2026-12-15 (status table in section H) and merged into `Plans/agentic-coding-harness-build-plan.md` §2–§7.
 
 ---
 
@@ -166,7 +166,7 @@ Alternates: Manager/Planner on `devstral:24b` if `qwen3:30b` thinking latency is
 5. **Retention**: task workspaces are kept after success, failure, timeout, and cancellation, so `/session <n>` can inspect/resume. A `harness clean` command (later) prunes old workspace dirs with confirmation.
 6. **Promotion** (harness owns it; Manager never triggers file writes):
    - Compute the task diff vs the baseline snapshot (in the workspace).
-   - In **Auto approval**: apply automatically after verification passes, using patch-apply with a 3-way/context check; if the original changed since baseline for any affected file/hunk, do NOT clobber — mark conflict and ask the user.
+   - In **Auto approval** *(confirmed — Option A)*: apply automatically after verification passes, using patch-apply with a 3-way/context check; if the original changed since baseline for any affected file/hunk, do NOT clobber — mark conflict and ask the user. A pre-write backup of any overwritten file is kept under `<task>/backup/`.
    - In **Ask first**: show the diff summary + per-file list, ask `Y/N/A` per file (A = exact path, session-scoped).
    - In **Non-destructive**: promotion is a write to the user's real project → always ask (same per-file prompt as Ask first), since it can overwrite existing files.
    - Non-Git / new files: copy with a pre-write backup of any overwritten file kept under `~/.harness/workspaces/<session>/<task>/backup/`.
@@ -303,13 +303,17 @@ Confirmed: file-edit `A` = exact path, session-local, never global. Proposal for
 |---|---|---|
 | 1 | A/B — endpoint contract + role→model defaults | ✅ CONFIRMED |
 | 2 | C — workspace protection (worktree + overlay, non-Git copy/opt-in, conflict detection) | ✅ CONFIRMED |
-| 3 | C6 — **promotion under Auto approval** | ⏳ OPEN — see below |
+| 3 | C6 — promotion under Auto approval: **Option A — auto-promote after verification; conflicts always prompt** | ✅ CONFIRMED |
 | 4 | D — verification via `harness.toml` checks only, max 3 repair cycles | ✅ CONFIRMED |
 | 5 | E — classification table + `A` target keys | ✅ CONFIRMED |
 | 6 | F — `/grind` compound durations max 24h; `/goal` stuck rules + soft 120 min cap | ✅ CONFIRMED |
 | 7 | G — TOML config, line CLI (no TUI in V1), `Skills/<name>/SKILL.md`, `mcp/servers.json`, GitHub Releases binary | ✅ CONFIRMED |
 
-### Open question 3 — what exactly is being asked?
+### Question 3 — resolved (Option A confirmed 2026-12-15)
+
+**Decision: Option A — auto-promote.** In Auto approval mode, after verification passes the harness applies the verified diff to the user's project automatically, without prompting. If the original project changed since the baseline for any affected file/hunk, the harness stops, shows the conflict, and asks instead of overwriting. A backup of any overwritten file is kept. Ask first and Non-destructive modes continue to prompt per file (`Y/N/A`, `A` = exact path, session-scoped).
+
+Original explanation for reference:
 
 When work happens in the isolated task workspace, the Coder's edits never touch the user's real project directory until **promotion** applies the diff back. The question is only about what happens in **Auto approval mode** *after* the Manager has accepted the work:
 
