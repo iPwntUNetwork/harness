@@ -35,7 +35,7 @@ The release tarball (`dist/harness-v<ver>-x86_64-unknown-linux-gnu.tar.gz`) cont
 
 ```sh
 cargo build --release      # -> target/release/harness
-cargo test                 # 234 tests, std-only (no external crates)
+cargo test                 # 247 tests, std-only (no external crates)
 scripts/build-release.sh   # dist/harness-v<ver>-x86_64-unknown-linux-gnu.tar.gz + .sha256
 ```
 

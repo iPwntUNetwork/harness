@@ -201,6 +201,18 @@ fn cmd_config(rt: &mut Runtime, args: &[String]) -> Result<()> {
             println!("request_timeout_seconds: {}", cfg.general.request_timeout_seconds);
             println!("permissions.auto_promote: {}", cfg.permissions.auto_promote);
             println!(
+                "permissions.allow_workspace_writes: {}",
+                cfg.permissions.allow_workspace_writes
+            );
+            println!(
+                "permissions.allow_configured_checks: {}",
+                cfg.permissions.allow_configured_checks
+            );
+            println!(
+                "permissions.allow_readonly_shell: {}",
+                cfg.permissions.allow_readonly_shell
+            );
+            println!(
                 "permissions.destructive_git_policy: {}",
                 cfg.permissions.destructive_git_policy
             );
@@ -879,6 +891,7 @@ fn cmd_run(rt: &mut Runtime, args: &[String]) -> Result<()> {
     };
     let mut orch = Orchestrator::new(
         rt.paths.clone(),
+        &rt.env,
         cfg,
         store.clone(),
         meta.id,
@@ -888,7 +901,7 @@ fn cmd_run(rt: &mut Runtime, args: &[String]) -> Result<()> {
         options,
     )?;
     orch.load_approvals()?;
-    let mut ui = CliUi::new(json_out, yes);
+    let mut ui = CliUi::new(json_out, yes, rt.redactor.clone());
 
     let result: Result<()> = (|| {
         match role {
@@ -1610,6 +1623,7 @@ fn cmd_chat(rt: &mut Runtime, args: &[String]) -> Result<()> {
 
     let started = std::time::Instant::now();
     let mut streamed_text = String::new();
+    let mut stream_buf = String::new();
     let mut thinking_noted = false;
 
     let result: std::result::Result<harness::client::ChatResponse, ChatError> = if stream {
@@ -1633,9 +1647,16 @@ fn cmd_chat(rt: &mut Runtime, args: &[String]) -> Result<()> {
                         got_output = true;
                         streamed_text.push_str(text);
                         if !json_out {
-                            print!("{text}");
-                            use std::io::Write as _;
-                            let _ = std::io::stdout().flush();
+                            // Streaming-safe redaction: hold back a tail that
+                            // could be the prefix of a secret split across
+                            // chunks, and scrub before anything reaches stdout.
+                            stream_buf.push_str(text);
+                            let out = rt.redactor.take_stream(&mut stream_buf, false);
+                            if !out.is_empty() {
+                                print!("{out}");
+                                use std::io::Write as _;
+                                let _ = std::io::stdout().flush();
+                            }
                         }
                         true
                     }
@@ -1652,7 +1673,11 @@ fn cmd_chat(rt: &mut Runtime, args: &[String]) -> Result<()> {
                     StreamEvent::ToolCall(tc) => {
                         got_output = true;
                         if !json_out {
-                            println!("\n[tool call] {} {}", tc.name, tc.arguments.to_string_compact());
+                            println!(
+                                "\n[tool call] {} {}",
+                                tc.name,
+                                rt.redactor.redact(&tc.arguments.to_string_compact())
+                            );
                         }
                         true
                     }
@@ -1660,7 +1685,17 @@ fn cmd_chat(rt: &mut Runtime, args: &[String]) -> Result<()> {
                 }
             };
             match client.chat_stream(&req, &mut on_event) {
-                Ok(r) => break Ok(r),
+                Ok(r) => {
+                    if !json_out {
+                        let tail = rt.redactor.take_stream(&mut stream_buf, true);
+                        if !tail.is_empty() {
+                            print!("{tail}");
+                            use std::io::Write as _;
+                            let _ = std::io::stdout().flush();
+                        }
+                    }
+                    break Ok(r);
+                }
                 Err(e) => {
                     if got_output || !e.is_retryable() || attempt >= policy.max_retries {
                         break Err(e);
@@ -1669,12 +1704,15 @@ fn cmd_chat(rt: &mut Runtime, args: &[String]) -> Result<()> {
                     let delay = policy.delay_for(attempt);
                     eprintln!(
                         "harness: retry {attempt}/{} after {} ms: {}",
-                        policy.max_retries, delay, e
+                        policy.max_retries,
+                        delay,
+                        rt.redactor.redact(&e.to_string())
                     );
                     if delay > 0 {
                         std::thread::sleep(std::time::Duration::from_millis(delay));
                     }
                     streamed_text.clear();
+                    stream_buf.clear();
                 }
             }
         }
@@ -1719,7 +1757,7 @@ fn cmd_chat(rt: &mut Runtime, args: &[String]) -> Result<()> {
                 println!("{}", rt.redactor.redact(&out.to_string_compact()));
             } else {
                 if !stream {
-                    println!("[{}] {}", role.key(), resp.content);
+                    println!("[{}] {}", role.key(), rt.redactor.redact(&resp.content));
                 } else {
                     println!();
                 }
@@ -1747,7 +1785,7 @@ fn cmd_chat(rt: &mut Runtime, args: &[String]) -> Result<()> {
                 eprintln!(
                     "tool call requested: {} {} (tool execution lands in Phase 5)",
                     tc.name,
-                    tc.arguments.to_string_compact()
+                    rt.redactor.redact(&tc.arguments.to_string_compact())
                 );
             }
             rt.log.info(

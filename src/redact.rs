@@ -83,6 +83,51 @@ impl Redactor {
         out
     }
 
+    /// Streaming-safe redaction: take the prefix of `pending` that cannot be
+    /// part of a split secret, redact it, and keep the tail buffered.
+    ///
+    /// The held-back tail is the longest suffix of `pending` that is a proper
+    /// prefix of a registered secret (so a secret split across chunks is never
+    /// flushed half-raw). When `force` is true the whole buffer is flushed
+    /// (end of stream). With no registered secrets everything is returned
+    /// immediately.
+    pub fn take_stream(&self, pending: &mut String, force: bool) -> String {
+        if self.values.is_empty() {
+            return std::mem::take(pending);
+        }
+        let hold = if force { 0 } else { self.partial_secret_suffix_len(pending) };
+        let mut cut = pending.len().saturating_sub(hold);
+        while cut > 0 && !pending.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        if cut == 0 {
+            return String::new();
+        }
+        let taken: String = pending.drain(..cut).collect();
+        let redacted = self.redact(&taken);
+        Self::redact_bearer(&redacted)
+    }
+
+    /// Length of the longest suffix of `text` that is a proper prefix of a
+    /// registered secret (0 when the buffer cannot end mid-secret).
+    fn partial_secret_suffix_len(&self, text: &str) -> usize {
+        let mut hold = 0usize;
+        let bytes = text.as_bytes();
+        for v in &self.values {
+            let vb = v.as_bytes();
+            let max_k = vb.len().saturating_sub(1).min(bytes.len());
+            for k in (1..=max_k).rev() {
+                if bytes[bytes.len() - k..] == vb[..k] && text.is_char_boundary(bytes.len() - k) {
+                    if k > hold {
+                        hold = k;
+                    }
+                    break;
+                }
+            }
+        }
+        hold
+    }
+
     /// Redact `Bearer <token>` sequences even when the token was never
     /// registered (e.g. echoed by a server error).
     pub fn redact_bearer(text: &str) -> String {
@@ -171,5 +216,47 @@ mod tests {
     fn multiple_bearers() {
         let s = Redactor::redact_bearer("Bearer aaaaaaa1 and Bearer bbbbbbb2");
         assert_eq!(s, "Bearer [REDACTED] and Bearer [REDACTED]");
+    }
+
+    #[test]
+    fn take_stream_catches_secret_split_across_chunks() {
+        let mut r = Redactor::new();
+        r.add("sk-split-secret-98765");
+        let mut pending = String::new();
+        let mut printed = String::new();
+        // Feed the secret three chars at a time through the streaming buffer.
+        let message = "token is sk-split-secret-98765 ok\n";
+        for chunk in message.as_bytes().chunks(3) {
+            pending.push_str(std::str::from_utf8(chunk).unwrap());
+            printed.push_str(&r.take_stream(&mut pending, false));
+        }
+        printed.push_str(&r.take_stream(&mut pending, true));
+        assert!(
+            !printed.contains("sk-split-secret-98765"),
+            "secret leaked through streaming redaction: {printed}"
+        );
+        assert!(printed.contains("[REDACTED]"), "{printed}");
+        assert!(printed.contains("token is "), "{printed}");
+        assert!(printed.trim_end().ends_with("ok"), "{printed}");
+        assert!(pending.is_empty(), "force flush must drain the buffer");
+    }
+
+    #[test]
+    fn take_stream_without_secrets_passes_text_through() {
+        let r = Redactor::new();
+        let mut pending = "plain text ".to_string();
+        assert_eq!(r.take_stream(&mut pending, false), "plain text ");
+        assert!(pending.is_empty());
+        let mut pending = "tail".to_string();
+        assert_eq!(r.take_stream(&mut pending, true), "tail");
+    }
+
+    #[test]
+    fn take_stream_scrubs_bearer_even_when_unregistered() {
+        let mut r = Redactor::new();
+        r.add("sk-some-secret-11111");
+        let mut pending = "Authorization: Bearer abcdef123456\n".to_string();
+        let out = r.take_stream(&mut pending, true);
+        assert_eq!(out, "Authorization: Bearer [REDACTED]\n");
     }
 }

@@ -207,7 +207,42 @@ fn safe_join(root: &Path, raw: &str) -> std::result::Result<PathBuf, String> {
     if !crate::roles::path_within(&joined, root) {
         return Err(format!("path '{raw}' escapes the active workspace"));
     }
+    // Symlink escape: resolve the deepest existing ancestor of the target and
+    // confirm it still lies inside the (canonical) root. A symlink inside the
+    // workspace pointing elsewhere must never be read/written through.
+    if let Ok(canon_root) = std::fs::canonicalize(root) {
+        if let Some(canon_target) = canonicalize_existing_ancestor(&joined) {
+            if !canon_target.starts_with(&canon_root) {
+                return Err(format!(
+                    "path '{raw}' resolves outside the active workspace (symlink escape)"
+                ));
+            }
+        }
+    }
     Ok(joined)
+}
+
+/// Canonicalize the deepest existing ancestor of `p` and re-append the
+/// not-yet-existing tail. Returns `None` when no ancestor exists.
+fn canonicalize_existing_ancestor(p: &Path) -> Option<PathBuf> {
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    let mut cur = p;
+    loop {
+        if let Ok(c) = std::fs::canonicalize(cur) {
+            let mut out = c;
+            for part in tail.iter().rev() {
+                out.push(part);
+            }
+            return Some(out);
+        }
+        match cur.file_name() {
+            Some(name) => {
+                tail.push(name.to_os_string());
+                cur = cur.parent()?;
+            }
+            None => return None,
+        }
+    }
 }
 
 fn arg_str<'a>(args: &'a Json, key: &str) -> Option<&'a str> {
@@ -1407,5 +1442,110 @@ mod tests {
         assert!(Regex::compile("a{2,3}").unwrap().is_match("caab"));
         assert!(Regex::compile("(unclosed").is_none());
         assert!(Regex::compile("a)").is_none());
+    }
+}
+
+#[cfg(test)]
+mod symlink_tests {
+    use super::*;
+    use crate::json::Json;
+    use crate::policy::{Policy, PolicyContext};
+    use crate::types::{PermissionMode, Role, Tool};
+    use std::fs;
+
+    fn setup(tag: &str) -> (PathBuf, ExecContext, Policy) {
+        let root = std::env::temp_dir().join(format!(
+            "harness-tools-sym-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let ws = root.join("ws");
+        fs::create_dir_all(&ws).unwrap();
+        fs::write(root.join("outside.txt"), "outside secret\n").unwrap();
+        fs::write(ws.join("inside.txt"), "inside\n").unwrap();
+        std::os::unix::fs::symlink(root.join("outside.txt"), ws.join("link_out.txt")).unwrap();
+        std::os::unix::fs::symlink("../outside.txt", ws.join("rel_link.txt")).unwrap();
+        std::os::unix::fs::symlink(ws.join("inside.txt"), ws.join("link_in.txt")).unwrap();
+        let ctx = ExecContext {
+            project_root: ws.clone(),
+            workspace: None,
+            baseline: None,
+            checks: Vec::new(),
+        };
+        let policy = Policy::new(PolicyContext {
+            role: Role::Coder,
+            mode: PermissionMode::NonDestructive,
+            session: 1,
+            project_root: ws.clone(),
+            workspace_root: Some(ws),
+            has_task_workspace: true,
+        });
+        (root, ctx, policy)
+    }
+
+    #[test]
+    fn safe_join_refuses_symlinks_pointing_outside() {
+        let (root, ctx, mut policy) = setup("escape");
+        let read = |policy: &mut Policy, name: &str| {
+            execute(
+                policy,
+                &ctx,
+                &ExecutionRequest {
+                    call: crate::policy::ToolCallRequest::builtin(
+                        Tool::Read,
+                        Json::obj(vec![("path", Json::str(name))]),
+                    ),
+                    approval: None,
+                    cancel: None,
+                },
+            )
+            .unwrap()
+        };
+        // Direct symlink to an outside file: refused, content never read.
+        match read(&mut policy, "link_out.txt") {
+            ExecutionOutcome::Error { message } => {
+                assert!(message.contains("outside the active workspace"), "{message}");
+            }
+            other => panic!("expected error, got {other:?}"),
+        }
+        // Relative symlink escaping the workspace: refused too.
+        match read(&mut policy, "rel_link.txt") {
+            ExecutionOutcome::Error { message } => {
+                assert!(message.contains("outside the active workspace"), "{message}");
+            }
+            other => panic!("expected error, got {other:?}"),
+        }
+        // Symlink to a file inside the workspace still works.
+        match read(&mut policy, "link_in.txt") {
+            ExecutionOutcome::Ok { content, .. } => assert!(content.contains("inside"), "{content}"),
+            other => panic!("expected ok, got {other:?}"),
+        }
+        // Writes through an escaping symlink are refused too.
+        let o = execute(
+            &mut policy,
+            &ctx,
+            &ExecutionRequest {
+                call: crate::policy::ToolCallRequest::builtin(
+                    Tool::Write,
+                    Json::obj(vec![
+                        ("path", Json::str("link_out.txt")),
+                        ("content", Json::str("pwned\n")),
+                    ]),
+                ),
+                approval: None,
+                cancel: None,
+            },
+        )
+        .unwrap();
+        assert!(matches!(o, ExecutionOutcome::Error { .. }), "{o:?}");
+        assert_eq!(
+            fs::read_to_string(root.join("outside.txt")).unwrap(),
+            "outside secret\n",
+            "outside file must not be modified"
+        );
+        let _ = fs::remove_dir_all(&root);
     }
 }

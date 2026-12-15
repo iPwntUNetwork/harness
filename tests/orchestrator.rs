@@ -651,3 +651,142 @@ fn status_inference_and_evidence_rules() {
     };
     assert!(!ev.all_checks_passed());
 }
+
+// ---------------------------------------------------------------------------
+// Bug-sweep regressions: orchestrator wires config [permissions] into the
+// runtime policy, and expands ${VAR} in harness.toml / servers.json.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn orchestrator_wires_permissions_and_env_expansion() {
+    use harness::config::Config;
+    use harness::json::Json as J;
+    use harness::orchestrator::{Orchestrator, RunOptions};
+    use harness::paths::{ensure_dir_private, HarnessPaths};
+    use harness::redact::Redactor;
+    use harness::session::SessionStore;
+    use harness::toml::EnvLookup;
+    use harness::types::{PermissionMode, Role};
+
+    let home = fresh_home("orch-wiring");
+    let proj = project_dir("orch-wiring", true);
+    let mock = Mock::start(&[
+        // Never called: we only construct the orchestrator and inspect it.
+        chat_route(&["unused"], &native_text("ok"), Some(1)),
+    ]
+    .join(","));
+    write_config(&home, &mock);
+    // Override the config with permissions flags + destructive_git_policy=ask.
+    fs::write(
+        home.join("config.toml"),
+        format!(
+            r#"[general]
+protocol = "native"
+default_mode = "non-destructive"
+
+[permissions]
+allow_workspace_writes = false
+allow_configured_checks = false
+allow_readonly_shell = false
+auto_promote = true
+destructive_git_policy = "ask"
+
+[agents.coder]
+base_url = "{url}"
+protocol = "native"
+model = "test:model"
+"#,
+            url = mock.base_url
+        ),
+    )
+    .unwrap();
+    assert!(run(&home, &proj, &["init"]).status.success());
+
+    // harness.toml with ${VAR} expansion from HARNESS_HOME/.env.
+    fs::write(
+        proj.join("harness.toml"),
+        "[[checks]]\nname = \"expanded\"\ncommand = [\"sh\", \"-c\", \"echo ${CHECK_GREETING}\"]\ntimeout_seconds = 20\n",
+    )
+    .unwrap();
+    fs::write(home.join(".env"), "CHECK_GREETING=hello-from-env\n").unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(home.join(".env"), fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    let paths = HarnessPaths::at(home.clone());
+    ensure_dir_private(&paths.sessions_dir()).unwrap();
+    let redactor = Redactor::new();
+    let store = SessionStore::new(paths.clone(), redactor.clone());
+    let meta = store.create(&proj, PermissionMode::NonDestructive).unwrap();
+    let env_file = harness::envfile::load_env_file(
+        &paths.env_file(),
+        harness::envfile::PermPolicy::Strict,
+    )
+    .unwrap();
+    let env = EnvLookup::from_pairs(&env_file.entries);
+    let cfg = Config::load(&paths.config_file(), &env).unwrap();
+    assert_eq!(cfg.permissions.destructive_git_policy, "ask");
+    assert!(!cfg.permissions.allow_workspace_writes);
+
+    let mut orch = Orchestrator::new(
+        paths.clone(),
+        &env,
+        cfg,
+        store,
+        meta.id,
+        fs::canonicalize(&proj).unwrap(),
+        PermissionMode::NonDestructive,
+        redactor,
+        RunOptions {
+            auto_yes: true,
+            task: "wiring".into(),
+            ..RunOptions::default()
+        },
+    )
+    .unwrap();
+    orch.load_approvals().unwrap();
+
+    // 1. destructive_git_policy = "ask" reached the runtime policy.
+    assert_eq!(orch.policy.destructive_git_policy, "ask");
+    let d = orch.policy.check_shell("git reset --hard");
+    assert!(
+        matches!(d, harness::policy::Decision::Ask { can_always: false, .. }),
+        "expected per-call ask, got {d:?}"
+    );
+
+    // 2. The three non-destructive flags reached the runtime policy.
+    assert!(!orch.policy.allow_workspace_writes);
+    assert!(!orch.policy.allow_configured_checks);
+    assert!(!orch.policy.allow_readonly_shell);
+    assert!(orch
+        .policy
+        .check_shell("ls -la")
+        .needs_ask());
+    let w = harness::policy::ToolCallRequest::builtin(
+        harness::types::Tool::Write,
+        J::obj(vec![
+            ("path", J::str("a.txt")),
+            ("content", J::str("x")),
+        ]),
+    );
+    orch.policy.ctx.role = Role::Coder;
+    orch.policy.ctx.workspace_root = Some(fs::canonicalize(&proj).unwrap());
+    assert!(orch.policy.check(&w).needs_ask());
+
+    // 3. harness.toml ${CHECK_GREETING} expanded from .env.
+    let check = orch
+        .exec
+        .checks
+        .iter()
+        .find(|c| c.name == "expanded")
+        .expect("project check loaded");
+    assert_eq!(
+        check.command,
+        vec!["sh", "-c", "echo hello-from-env"],
+        "env var in harness.toml must be expanded"
+    );
+
+    fs::remove_dir_all(&home).ok();
+    fs::remove_dir_all(&proj).ok();
+}

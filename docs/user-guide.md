@@ -38,7 +38,7 @@ scripts/install.sh --binary target/release/harness
 
 ```sh
 cargo build --release          # -> target/release/harness (zero external crates, std only)
-cargo test                     # 232 tests; needs python3 + curl + git
+cargo test                     # 247 tests; needs python3 + curl + git
 scripts/build-release.sh       # -> dist/harness-v<ver>-x86_64-unknown-linux-gnu.tar.gz (+ .sha256)
 ```
 
@@ -109,9 +109,9 @@ default_mode = "ask"           # ask | auto | non-destructive (new sessions)
 request_timeout_seconds = 600  # fallback per-request timeout
 
 [permissions]
-allow_workspace_writes = true
-allow_configured_checks = true
-allow_readonly_shell = true
+allow_workspace_writes = true  # non-destructive: auto-allow task-workspace edits (false → ask)
+allow_configured_checks = true # non-destructive: auto-allow harness.toml checks (false → ask)
+allow_readonly_shell = true    # non-destructive: auto-allow read-only shell (false → ask)
 auto_promote = true            # Auto approval mode applies verified changes automatically
 destructive_git_policy = "deny"  # deny (default) | ask
 
@@ -206,7 +206,7 @@ Three modes. Modes only control **whether a confirmation prompt is shown** — r
 |---|---|
 | **Auto** (`auto`) | Proceed without asking within role capabilities. Deploy/publish (row 10) and remote git writes (row 9) still ask. With `[permissions] auto_promote = true` (confirmed Option A), verified changes are applied to the project automatically unless a file conflicts with the baseline. |
 | **Ask first** (`ask`) | Prompt before every tool action: `y` (once), `n` (deny), `a` (always — session-local `(tool, target)` approval). |
-| **Non-destructive** (`non-destructive`) | Auto-allow the classification table’s safe rows; ask for shell commands, network, deletes inside the workspace, remote git, MCP writes/undeclared, promotion; deny hard boundaries. |
+| **Non-destructive** (`non-destructive`) | Auto-allow the classification table’s safe rows; ask for shell commands, network, deletes inside the workspace, remote git, MCP writes/undeclared, promotion; deny hard boundaries. Rows 2, 4 and 5 follow `allow_workspace_writes`, `allow_configured_checks` and `allow_readonly_shell`: set one to `false` and that row asks instead of auto-allowing. |
 
 **Action classification** (Non-destructive mode; §6 table):
 
