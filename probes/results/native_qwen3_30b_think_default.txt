@@ -1,0 +1,22 @@
+HTTP 200  time=47.90s
+{
+  "model": "qwen3:30b",
+  "done": true,
+  "done_reason": "stop",
+  "message_keys": [
+    "content",
+    "role",
+    "thinking"
+  ],
+  "content": "391",
+  "thinking_len": 833,
+  "thinking_head": "Okay, let's see. I need to calculate 17 multiplied by 23. Hmm, maybe I can break it down to make it easier. Let me think. I remember that multiplying by numbers close to 20 might be simpler if I use s",
+  "stats": {
+    "total_duration": 47511279333,
+    "load_duration": 10495625,
+    "prompt_eval_count": 31,
+    "prompt_eval_duration": 143111000,
+    "eval_count": 392,
+    "eval_duration": 47291460000
+  }
+}

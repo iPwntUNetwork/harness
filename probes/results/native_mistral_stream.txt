@@ -1,0 +1,10 @@
+HTTP 200  time=0.56s  lines=9  truncated=False  bytes_read=1334  saw_[DONE]=False
+{"model":"mistral:7b","created_at":"2026-12-15T04:21:39.449517Z","message":{"role":"assistant","content":" P"},"done":false}
+{"model":"mistral:7b","created_at":"2026-12-15T04:21:39.472727Z","message":{"role":"assistant","content":"ong"},"done":false}
+{"model":"mistral:7b","created_at":"2026-12-15T04:21:39.495972Z","message":{"role":"assistant","content":"!"},"done":false}
+{"model":"mistral:7b","created_at":"2026-12-15T04:21:39.519111Z","message":{"role":"assistant","content":" ("},"done":false}
+{"model":"mistral:7b","created_at":"2026-12-15T04:21:39.542328Z","message":{"role":"assistant","content":"This"},"done":false}
+{"model":"mistral:7b","created_at":"2026-12-15T04:21:39.565597Z","message":{"role":"assistant","content":" is"},"done":false}
+{"model":"mistral:7b","created_at":"2026-12-15T04:21:39.588853Z","message":{"role":"assistant","content":" a"},"done":false}
+{"model":"mistral:7b","created_at":"2026-12-15T04:21:39.612576Z","message":{"role":"assistant","content":" reference"},"done":false}
+{"model":"mistral:7b","created_at":"2026-12-15T04:21:39.612606Z","message":{"role":"assistant","content":""},"done":true,"done_reason":"length","total_duration":221951125,"load_duration":12824750,"prompt_eval_count":13,"prompt_eval_cached_count":12,"prompt_eval_duration":37579000,"eval_count":8,"eval_duration":162646000}

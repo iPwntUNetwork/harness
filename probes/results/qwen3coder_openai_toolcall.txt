@@ -1,0 +1,33 @@
+HTTP 200  time=105.89s
+{
+  "id_prefix": "chatcmpl",
+  "model": "qwen3-coder:30b",
+  "object": "chat.completion",
+  "usage": {
+    "prompt_tokens": 292,
+    "prompt_tokens_details": {
+      "cached_tokens": 0
+    },
+    "completion_tokens": 23,
+    "total_tokens": 315
+  },
+  "finish_reason": "tool_calls",
+  "message_keys": [
+    "content",
+    "role",
+    "tool_calls"
+  ],
+  "role": "assistant",
+  "content": "",
+  "tool_calls": [
+    {
+      "id": "call_c1s9xwjc",
+      "index": 0,
+      "type": "function",
+      "function": {
+        "name": "get_weather",
+        "arguments": "{\"city\":\"Melbourne\"}"
+      }
+    }
+  ]
+}

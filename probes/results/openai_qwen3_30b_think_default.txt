@@ -1,0 +1,24 @@
+HTTP 200  time=183.37s
+{
+  "id_prefix": "chatcmpl",
+  "model": "qwen3:30b",
+  "object": "chat.completion",
+  "usage": {
+    "prompt_tokens": 31,
+    "prompt_tokens_details": {
+      "cached_tokens": 0
+    },
+    "completion_tokens": 413,
+    "total_tokens": 444
+  },
+  "finish_reason": "stop",
+  "message_keys": [
+    "content",
+    "reasoning",
+    "role"
+  ],
+  "role": "assistant",
+  "content": "391",
+  "reasoning_len": 983,
+  "reasoning_head": "Okay, let's see. I need to calculate 17 multiplied by 23. Hmm, maybe I can break this down. I remember that multiplying two numbers can sometimes be easier by using the distributive property. So, 17 t"
+}

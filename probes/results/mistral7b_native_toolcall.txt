@@ -1,0 +1,32 @@
+HTTP 200  time=0.94s
+{
+  "model": "mistral:7b",
+  "done": true,
+  "done_reason": "stop",
+  "message_keys": [
+    "content",
+    "role",
+    "tool_calls"
+  ],
+  "content": "",
+  "tool_calls": [
+    {
+      "id": "call_yby1bgu8",
+      "function": {
+        "index": 0,
+        "name": "get_weather",
+        "arguments": {
+          "city": "Melbourne, Australia"
+        }
+      }
+    }
+  ],
+  "stats": {
+    "total_duration": 603275500,
+    "load_duration": 12528958,
+    "prompt_eval_count": 95,
+    "prompt_eval_duration": 36587000,
+    "eval_count": 24,
+    "eval_duration": 536422000
+  }
+}

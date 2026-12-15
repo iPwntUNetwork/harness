@@ -1,0 +1,32 @@
+HTTP 200  time=7.15s
+{
+  "model": "qwen3-coder:30b",
+  "done": true,
+  "done_reason": "stop",
+  "message_keys": [
+    "content",
+    "role",
+    "tool_calls"
+  ],
+  "content": "",
+  "tool_calls": [
+    {
+      "id": "call_bct18rpe",
+      "function": {
+        "index": 0,
+        "name": "get_weather",
+        "arguments": {
+          "city": "Melbourne"
+        }
+      }
+    }
+  ],
+  "stats": {
+    "total_duration": 6813111166,
+    "load_duration": 16210666,
+    "prompt_eval_count": 292,
+    "prompt_eval_duration": 210404000,
+    "eval_count": 23,
+    "eval_duration": 6562103000
+  }
+}

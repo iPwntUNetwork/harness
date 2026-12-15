@@ -1,0 +1,21 @@
+HTTP 200  time=29.24s
+{
+  "id_prefix": "chatcmpl",
+  "model": "qwen3:30b",
+  "object": "chat.completion",
+  "usage": {
+    "prompt_tokens": 31,
+    "prompt_tokens_details": {
+      "cached_tokens": 30
+    },
+    "completion_tokens": 200,
+    "total_tokens": 231
+  },
+  "finish_reason": "length",
+  "message_keys": [
+    "content",
+    "role"
+  ],
+  "role": "assistant",
+  "content": "Okay, so I need to calculate 17 multiplied by 23. Let me think about how to do this. Hmm, maybe breaking it down would help. Like, 17 times 20 plus 17 times 3. Yeah, that seems like a good approach because 23 is 20 + 3. \n\nFirst, 17 times 20. Well, 17 times 2 is 34, so times 10 would be 340. Right? Because multiplying by 20 is the same as multiplying by 2 and then by 10. So 17*20 = 340.\n\nThen, 17 times 3. Let me calculate that. 10 times 3 is 30, and 7 times 3 is 21, so 30 + 21 = 51. So 17*3 = "
+}
