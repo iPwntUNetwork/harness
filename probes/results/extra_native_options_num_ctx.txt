@@ -1,0 +1,19 @@
+HTTP 200  time=2.38s
+{
+  "model": "mistral:7b",
+  "done": true,
+  "done_reason": "length",
+  "message_keys": [
+    "content",
+    "role"
+  ],
+  "content": " Pong is a classic two-player",
+  "stats": {
+    "total_duration": 2015351292,
+    "load_duration": 1734202334,
+    "prompt_eval_count": 13,
+    "prompt_eval_duration": 100423000,
+    "eval_count": 8,
+    "eval_duration": 172283000
+  }
+}

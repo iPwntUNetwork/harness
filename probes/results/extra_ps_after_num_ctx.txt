@@ -1,0 +1,2 @@
+HTTP 200  time=0.49s
+{"model":"mistral:7b","created_at":"2026-12-15T04:32:09.156379Z","message":{"role":"assistant","content":" Pong is a"},"done":true,"done_reason":"length","total_duration":125552625,"load_duration":12480375,"prompt_eval_count":13,"prompt_eval_cached_count":12,"prompt_eval_duration":31326000,"eval_count":4,"eval_duration":69848000}

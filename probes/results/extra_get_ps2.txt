@@ -1,0 +1,8 @@
+HTTP 200  time=0.39s
+[
+  {
+    "name": "mistral:7b",
+    "context_length": 2048,
+    "size_vram": 5617798348
+  }
+]
