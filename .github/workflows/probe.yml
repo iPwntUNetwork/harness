@@ -1,0 +1,23 @@
+name: probe-endpoint
+on:
+  push:
+    paths: ['.github/workflows/probe.yml']
+  workflow_dispatch:
+    inputs:
+      probe_script:
+        description: 'name of probe script in probes/ to run'
+        required: false
+        default: 'models.sh'
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Probe
+        env:
+          PROBE_URL: https://ruths-mac-studio-1.tailbc8eba.ts.net
+        run: |
+          echo "runner started $(date -u)"
+          curl -sS -m 20 "$PROBE_URL/v1/models" | head -c 500; echo
+          curl -sS -m 20 "$PROBE_URL/api/version"; echo
