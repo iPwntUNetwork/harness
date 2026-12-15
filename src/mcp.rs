@@ -657,6 +657,20 @@ pub fn tool_map(tools: &[McpTool]) -> HashMap<String, McpTool> {
         .collect()
 }
 
+/// Connect to `cfg`, handshake, call one tool, and shut the server down.
+/// Convenience wrapper used by the orchestrator for one-off MCP calls.
+pub fn call_once(
+    cfg: &McpServerConfig,
+    tool: &str,
+    arguments: Json,
+    cancel: Option<&CancelFlag>,
+) -> Result<McpCallResult> {
+    let timeout = Duration::from_secs(cfg.timeout_seconds.max(1));
+    let mut client = McpClient::start(cfg)?;
+    client.initialize(timeout, cancel)?;
+    client.call_tool(tool, arguments, timeout, cancel)
+}
+
 /// Write a default (empty) `servers.json` template if missing.
 pub fn ensure_servers_template(paths: &HarnessPaths) -> Result<bool> {
     let path = paths.mcp_servers_file();

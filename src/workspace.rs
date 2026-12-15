@@ -1183,7 +1183,7 @@ fn git_task_changes(info: &WorkspaceInfo, baseline: &Baseline) -> Result<Vec<Cha
 
 /// SHA-256 of a file's content as stored in the given commit (`git cat-file
 /// blob <head>:<rel>`), or None when the path does not exist in that commit.
-fn head_blob_hash(repo: &Path, head: &str, rel: &str) -> Option<String> {
+pub fn head_blob_hash(repo: &Path, head: &str, rel: &str) -> Option<String> {
     let spec = format!("{head}:{rel}");
     let exists = run_with_timeout("git", &["cat-file", "-e", &spec], Some(repo), GIT_TIMEOUT).ok()?;
     if !exists.success() {
