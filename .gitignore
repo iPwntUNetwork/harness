@@ -1,0 +1,10 @@
+# Build output
+/target
+
+# Runtime secrets — never commit (see .env.example)
+.env
+**/.env
+
+# Editor / OS noise
+*.swp
+.DS_Store

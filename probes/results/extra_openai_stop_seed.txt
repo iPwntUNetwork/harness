@@ -1,0 +1,21 @@
+HTTP 200  time=3.83s
+{
+  "id_prefix": "chatcmpl",
+  "model": "mistral:7b",
+  "object": "chat.completion",
+  "usage": {
+    "prompt_tokens": 17,
+    "prompt_tokens_details": {
+      "cached_tokens": 0
+    },
+    "completion_tokens": 17,
+    "total_tokens": 34
+  },
+  "finish_reason": "stop",
+  "message_keys": [
+    "content",
+    "role"
+  ],
+  "role": "assistant",
+  "content": " 1, 2, 3, 4, 5"
+}

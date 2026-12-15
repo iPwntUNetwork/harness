@@ -1,0 +1,19 @@
+HTTP 200  time=0.58s
+{
+  "model": "mistral:7b",
+  "done": true,
+  "done_reason": "length",
+  "message_keys": [
+    "content",
+    "role"
+  ],
+  "content": " Pong! (This is a reference",
+  "stats": {
+    "total_duration": 215695750,
+    "load_duration": 10216250,
+    "prompt_eval_count": 13,
+    "prompt_eval_duration": 32016000,
+    "eval_count": 8,
+    "eval_duration": 164468000
+  }
+}

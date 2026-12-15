@@ -1,0 +1,19 @@
+HTTP 200  time=17.72s
+{
+  "model": "qwen3:30b",
+  "done": true,
+  "done_reason": "length",
+  "message_keys": [
+    "content",
+    "role"
+  ],
+  "content": "Okay, let's see. I need to calculate 17 multiplied by 23. Hmm, maybe I can break this down. Let me think. I remember that multiplying by numbers close to 20 might be easier if I use some tricks. Like, 23 is 20 + 3. So maybe I can do 17 times 20 plus 17 times 3.\n\nFirst, 17 times 20. Well, 17 times 2 is 34, so times 10 would be 340. Right, because 20 is 2 times 10. So 17*20 = 340.\n\nThen, 17 times 3. Let's calculate that. 10*3 is 30, and 7*3 is 21, so 30 +21 = 51. So 17*3 is",
+  "stats": {
+    "total_duration": 17332322208,
+    "load_duration": 10970458,
+    "prompt_eval_count": 31,
+    "prompt_eval_duration": 777738000,
+    "eval_count": 200,
+    "eval_duration": 16434505000
+  }
+}

@@ -1,0 +1,24 @@
+HTTP 200  time=22.09s
+{
+  "id_prefix": "chatcmpl",
+  "model": "qwen3:30b",
+  "object": "chat.completion",
+  "usage": {
+    "prompt_tokens": 31,
+    "prompt_tokens_details": {
+      "cached_tokens": 30
+    },
+    "completion_tokens": 200,
+    "total_tokens": 231
+  },
+  "finish_reason": "length",
+  "message_keys": [
+    "content",
+    "reasoning",
+    "role"
+  ],
+  "role": "assistant",
+  "content": "",
+  "reasoning_len": 547,
+  "reasoning_head": "Okay, so I need to calculate 17 multiplied by 23. Let me think about how to do this quickly. Maybe I can break it down into parts. Like, 17 times 20 plus 17 times 3. Let me check that.\n\nFirst, 17 time"
+}

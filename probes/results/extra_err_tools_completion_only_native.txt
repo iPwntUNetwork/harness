@@ -1,0 +1,2 @@
+HTTP 400  time=0.45s
+{"error":"registry.ollama.ai/library/neuraldaredevil-8b-abliterated:latest does not support tools"}

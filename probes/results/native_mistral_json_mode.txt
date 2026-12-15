@@ -1,0 +1,19 @@
+HTTP 200  time=0.71s
+{
+  "model": "mistral:7b",
+  "done": true,
+  "done_reason": "stop",
+  "message_keys": [
+    "content",
+    "role"
+  ],
+  "content": "{\"ok\": true, \"n\": 0}",
+  "stats": {
+    "total_duration": 324216000,
+    "load_duration": 13805625,
+    "prompt_eval_count": 27,
+    "prompt_eval_duration": 42377000,
+    "eval_count": 12,
+    "eval_duration": 257036000
+  }
+}

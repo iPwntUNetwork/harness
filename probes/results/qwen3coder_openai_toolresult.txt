@@ -1,0 +1,21 @@
+HTTP 200  time=13.59s
+{
+  "id_prefix": "chatcmpl",
+  "model": "qwen3-coder:30b",
+  "object": "chat.completion",
+  "usage": {
+    "prompt_tokens": 349,
+    "prompt_tokens_details": {
+      "cached_tokens": 291
+    },
+    "completion_tokens": 18,
+    "total_tokens": 367
+  },
+  "finish_reason": "stop",
+  "message_keys": [
+    "content",
+    "role"
+  ],
+  "role": "assistant",
+  "content": "The current weather in Melbourne is sunny with a temperature of 21\u00b0C.<tool_call>"
+}

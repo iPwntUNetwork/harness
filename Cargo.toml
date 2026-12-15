@@ -1,0 +1,26 @@
+[package]
+name = "harness"
+version = "0.1.0"
+edition = "2021"
+# Conservative minimum so Debian 12's rustc (1.63) and Debian 13's can build it.
+rust-version = "1.63"
+description = "Terminal-first agentic coding harness (Planner / Manager / Coder) for remote Ollama endpoints"
+license = "MIT"
+
+[lib]
+name = "harness"
+path = "src/lib.rs"
+
+[[bin]]
+name = "harness"
+path = "src/main.rs"
+
+[dependencies]
+# Intentionally none: std only (see Plans/agentic-coding-harness-build-plan.md §2).
+# The sandbox this was developed in cannot reach crates.io; keeping the
+# dependency set empty also keeps the Debian binary small and portable.
+
+[profile.release]
+opt-level = 2
+lto = "thin"
+strip = true

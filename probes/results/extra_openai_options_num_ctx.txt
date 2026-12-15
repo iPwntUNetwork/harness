@@ -1,0 +1,21 @@
+HTTP 200  time=7.05s
+{
+  "id_prefix": "chatcmpl",
+  "model": "mistral:7b",
+  "object": "chat.completion",
+  "usage": {
+    "prompt_tokens": 13,
+    "prompt_tokens_details": {
+      "cached_tokens": 0
+    },
+    "completion_tokens": 8,
+    "total_tokens": 21
+  },
+  "finish_reason": "length",
+  "message_keys": [
+    "content",
+    "role"
+  ],
+  "role": "assistant",
+  "content": " Pong is a classic two-player"
+}

@@ -1,0 +1,21 @@
+HTTP 200  time=1.14s
+{
+  "id_prefix": "chatcmpl",
+  "model": "mistral:7b",
+  "object": "chat.completion",
+  "usage": {
+    "prompt_tokens": 79,
+    "prompt_tokens_details": {
+      "cached_tokens": 0
+    },
+    "completion_tokens": 22,
+    "total_tokens": 101
+  },
+  "finish_reason": "stop",
+  "message_keys": [
+    "content",
+    "role"
+  ],
+  "role": "assistant",
+  "content": " The weather in Melbourne, Australia is sunny with a temperature of 21 degrees Celsius."
+}
