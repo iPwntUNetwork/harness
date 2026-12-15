@@ -1,23 +1,38 @@
 name: probe-endpoint
+
 on:
   push:
-    paths: ['.github/workflows/probe.yml']
+    paths:
+      - 'probes/trigger.txt'
   workflow_dispatch:
-    inputs:
-      probe_script:
-        description: 'name of probe script in probes/ to run'
-        required: false
-        default: 'models.sh'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: probe-endpoint
+  cancel-in-progress: false
 
 jobs:
   probe:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - name: Probe
+
+      - name: Run probes
         env:
           PROBE_URL: https://ruths-mac-studio-1.tailbc8eba.ts.net
+        run: python3 probes/run.py
+
+      - name: Commit results
         run: |
-          echo "runner started $(date -u)"
-          curl -sS -m 20 "$PROBE_URL/v1/models" | head -c 500; echo
-          curl -sS -m 20 "$PROBE_URL/api/version"; echo
+          git config user.name "probe-bot"
+          git config user.email "probe-bot@users.noreply.github.com"
+          git add probes/results
+          if git diff --cached --quiet; then
+            echo "no result changes"
+          else
+            git commit -m "Update endpoint probe results"
+            git push
+          fi
