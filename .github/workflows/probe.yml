@@ -5,6 +5,11 @@ on:
     paths:
       - 'probes/trigger.txt'
   workflow_dispatch:
+    inputs:
+      script:
+        description: 'probe script to run (probes/…)'
+        required: false
+        default: 'run.py'
 
 permissions:
   contents: write
@@ -23,7 +28,10 @@ jobs:
       - name: Run probes
         env:
           PROBE_URL: https://ruths-mac-studio-1.tailbc8eba.ts.net
-        run: python3 probes/run_extra3.py
+        run: |
+          SCRIPT="${{ github.event.inputs.script }}"
+          [ -z "$SCRIPT" ] && SCRIPT="run.py"
+          python3 "probes/$SCRIPT"
 
       - name: Commit results
         run: |

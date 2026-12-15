@@ -2,7 +2,7 @@
 
 > **Status:** Living draft — requirements and architecture discussion  
 > **Last updated:** 2026-12-15  
-> **Current phase:** Discovery/specification. No implementation has started.  
+> **Current phase:** Phase 0 decisions drafted — see `Plans/phase-0-decisions.md` (awaiting user approval). No implementation has started.  
 > **Purpose:** Evolve this plan as decisions are made. Items labelled **Proposed** are recommendations, not confirmed requirements.
 
 ## 1. Project goal
@@ -28,7 +28,7 @@ The runtime must enforce role boundaries and permission choices. `AGENTS.md` and
 - Support the relevant Ollama native `/api/...` endpoints and OpenAI-compatible `/v1/...` endpoints. These are different API surfaces; select the protocol/endpoint style per agent rather than assuming all endpoints behave identically.
 - Each agent has independent `BASE_URL`, `MODEL`, `TEMP`, context limit, and tool allowlist.
 - Placeholder/API keys may be supplied through an `.env` file that is excluded from Git. Do not log API keys or include their values in session metadata.
-- Exact endpoint paths, auth-header behavior, and tool-calling support must be verified against the user's Ollama servers and chosen models.
+- Endpoint behavior for the current target (`https://ruths-mac-studio-1.tailbc8eba.ts.net`, Ollama 0.40.10) is **verified** — see `Plans/phase-0-decisions.md` section A and raw evidence in `probes/results/`. Summary: both `/api` and `/v1` live, no auth enforced, tools + streaming + thinking verified on both, and only the native surface honors `options.num_ctx` (per-agent context limit). Re-verify against any new endpoint using `probes/`.
 
 ### Agent roles
 
@@ -164,7 +164,7 @@ A single active Coder and no parallel workers is a useful V1 simplification, but
 
 ### Must decide before implementation
 
-1. **Ollama protocol details:** exact URL shapes for native `/api` and OpenAI-compatible `/v1`; whether protocol is set per agent; auth-header behavior; model tool-call support; streaming behavior.
+1. **Ollama protocol details — RESOLVED (probed, see `Plans/phase-0-decisions.md` §A):** protocol per agent (`native` default, `openai` optional); no auth enforced (bogus bearer accepted); tool calls verified both surfaces; streaming verified (SSE + `[DONE]` on `/v1`, NDJSON no sentinel on `/api`); thinking models return `reasoning`/`thinking` fields; `options.num_ctx` honored only on native. Open: user approval of role→model defaults.
 2. **Workspace implementation:** Git worktree plus preservation of dirty/untracked state; safe non-Git fallback; how and when changes are promoted to the original directory.
 3. **Permission classifier and non-file `A` scope:** define concrete examples for destructive vs non-destructive actions and how `A` applies to shell/MCP/network and other non-file tools. File-edit `A` is confirmed as permission for that exact path for the current session only; global or cross-session standing approval is not allowed.
 4. **Manager verification powers:** configured checks only or user-approved custom commands; how acceptance criteria are supplied when the task is vague.
@@ -250,4 +250,4 @@ A single active Coder and no parallel workers is a useful V1 simplification, but
 
 ## 12. Current next step
 
-Resolve the workspace protection and Manager verification proposals, then decide the permission classifier and exact Ollama endpoint contract. Continue updating this file as decisions are confirmed; do not begin implementation until the user asks to move from planning to building.
+Phase 0 is drafted in `Plans/phase-0-decisions.md`: the Ollama endpoint contract is verified and proposals are written for workspace protection, Manager verification, the permission classifier, modes/sessions, and V1 engineering choices. **Awaiting the user's answers to the decision list (§H of that file).** On approval: merge the accepted decisions back into this plan and begin Phase 1 (Rust foundation and persistent config). Do not begin implementation until the user confirms the Phase 0 decisions.
