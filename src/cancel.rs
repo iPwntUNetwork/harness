@@ -62,8 +62,24 @@ impl CancelFlag {
 
     /// Set a monotonic deadline `duration` from now. Calling it again replaces
     /// the previous deadline (used only when a new `/grind` is accepted).
+    ///
+    /// Saturates instead of panicking when `duration` overflows `Instant`
+    /// (e.g. an absurd `/grind` value near the ceiling).
     pub fn set_deadline(&self, duration: Duration, kind: &'static str) {
-        let deadline = Instant::now() + duration;
+        let now = Instant::now();
+        let deadline = now.checked_add(duration).unwrap_or_else(|| {
+            let mut d = duration;
+            loop {
+                let half = d / 2;
+                if let Some(t) = now.checked_add(half) {
+                    break t;
+                }
+                if half.is_zero() {
+                    break now;
+                }
+                d = half;
+            }
+        });
         if let Ok(mut g) = self.deadline.lock() {
             *g = Some(deadline);
         }
@@ -276,5 +292,16 @@ mod tests {
         assert_eq!(format_duration(Duration::from_secs(300)), "5m");
         assert_eq!(format_duration(Duration::from_secs(45)), "45s");
         assert_eq!(format_duration(Duration::from_secs(3600)), "1h");
+    }
+
+    #[test]
+    fn huge_deadline_saturates_instead_of_panicking() {
+        // `Instant::now() + Duration::MAX` overflows and would panic; the
+        // deadline should still be set (far in the future) without panicking.
+        let f = CancelFlag::new();
+        f.set_deadline(Duration::MAX, "/grind");
+        assert!(f.deadline().is_some());
+        assert!(!f.expired());
+        assert_eq!(f.deadline_kind(), Some("/grind"));
     }
 }

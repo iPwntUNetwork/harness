@@ -185,6 +185,70 @@ impl Repl {
         }
     }
 
+    /// Prompt for an approval answer, reading input from the command channel
+    /// (`self.pending` first, then `control_rx`). Returns `No` on EOF.
+    fn prompt_approval(
+        &mut self,
+        prompt: &crate::agent::ApprovalPrompt,
+        out: &mut dyn Write,
+    ) -> Answer {
+        if self.cancel.is_cancelled() {
+            // The run was cancelled (e.g. `/cancel` or a deadline) while the
+            // worker was waiting on the approval: deny without prompting.
+            return Answer::No;
+        }
+        let opts = if prompt.can_always { "[y/N/a]" } else { "[y/N]" };
+        let q = format!(
+            "approve {} {} '{}' ({}) {}? ",
+            prompt.role.key(),
+            prompt.tool,
+            crate::agent::truncate_for_event(&prompt.target),
+            prompt.class,
+            opts
+        );
+        loop {
+            let _ = write!(out, "{q}");
+            let _ = out.flush();
+            let Some(line) = self.next_input_line() else {
+                return Answer::No; // EOF → deny
+            };
+            let t = line.trim();
+            if t == "/cancel" {
+                if !self.cancel.is_cancelled() {
+                    self.cancel.cancel();
+                }
+                let _ = writeln!(out, "[cancel] denied at approval prompt");
+                return Answer::No;
+            }
+            if t == "/quit" || t == "/exit" {
+                self.pending.push_back("/quit".to_string());
+                return Answer::No;
+            }
+            if let Some(a) = Answer::parse(t) {
+                if a == Answer::Always && !prompt.can_always {
+                    let _ = writeln!(out, "'always' is not offered for {} actions", prompt.class);
+                    continue;
+                }
+                return a;
+            }
+            let _ = writeln!(
+                out,
+                "please answer y, n{}",
+                if prompt.can_always { " or a" } else { "" }
+            );
+        }
+    }
+
+    /// Next input line for an in-flight prompt: buffered lines first, then
+    /// the command channel (None on EOF / no channel).
+    fn next_input_line(&mut self) -> Option<String> {
+        if let Some(l) = self.pending.pop_front() {
+            return Some(l);
+        }
+        let rx = self.control_rx.as_ref()?;
+        rx.recv().ok()
+    }
+
     /// Drain control-channel commands while a run is in flight.
     fn poll_control(&mut self, out: &mut dyn Write) {
         let mut lines: Vec<String> = Vec::new();
@@ -572,6 +636,7 @@ impl Repl {
         };
         let mut orch = Orchestrator::new(
             self.paths.clone(),
+            &self.env,
             self.config.clone(),
             self.store.clone(),
             self.session_id,
@@ -589,7 +654,12 @@ impl Repl {
         } else {
             None
         };
-        let mut ui = ChannelUi::new(tx.clone(), self.options.json, auto_answer);
+        let mut ui = ChannelUi::new(
+            tx.clone(),
+            self.options.json,
+            auto_answer,
+            self.redactor.clone(),
+        );
         let msg = message.to_string();
         let json_mode = self.options.json;
         let handle = std::thread::spawn(move || -> Result<Json> {
@@ -659,6 +729,11 @@ impl Repl {
                     let _ = writeln!(out);
                     let answer = if self.options.auto_yes {
                         Answer::Yes
+                    } else if self.control_rx.is_some() && !self.options.json {
+                        // The stdin reader thread owns stdin while the REPL
+                        // runs; read the answer from the command channel so
+                        // prompting never blocks on a held stdin lock.
+                        self.prompt_approval(&prompt, out)
                     } else {
                         approve_interactive(&prompt, false, self.options.json)
                     };

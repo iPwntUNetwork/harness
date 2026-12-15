@@ -257,29 +257,49 @@ pub fn render_elapsed(out: &mut dyn Write, role: Role, elapsed_ms: u64) {
     let _ = out.flush();
 }
 
-/// Plain line UI for `harness run` / non-interactive use.
+/// UI for `harness run` / non-interactive use.
 pub struct LineUi {
     pub json: bool,
     pub auto_yes: bool,
+    /// Redactor applied to streamed text and events before they reach stdout.
+    redactor: crate::redact::Redactor,
     /// Remember which role last streamed so deltas from another role start a
     /// fresh line.
     last_role: Option<Role>,
     /// Whether any assistant text was printed without a trailing newline.
     pending_text: bool,
+    /// Unflushed stream tail (held back so a split secret is caught).
+    stream_buf: String,
 }
 
 impl LineUi {
-    pub fn new(json: bool, auto_yes: bool) -> LineUi {
+    pub fn new(json: bool, auto_yes: bool, redactor: crate::redact::Redactor) -> LineUi {
         LineUi {
             json,
             auto_yes,
+            redactor,
             last_role: None,
             pending_text: false,
+            stream_buf: String::new(),
+        }
+    }
+
+    /// Print the pending buffered text (redacted), optionally the held tail.
+    fn flush_stream(&mut self, force: bool) {
+        if self.stream_buf.is_empty() {
+            return;
+        }
+        let out = self.redactor.take_stream(&mut self.stream_buf, force);
+        if !out.is_empty() {
+            print!("{out}");
+            let _ = std::io::stdout().flush();
+            self.pending_text = true;
         }
     }
 
     /// Break the current streamed-text line before printing an event line.
     pub fn ensure_newline(&mut self) {
+        self.flush_stream(true);
         if self.pending_text && !self.json {
             println!();
             self.pending_text = false;
@@ -289,12 +309,16 @@ impl LineUi {
 
 impl Ui for LineUi {
     fn event(&mut self, kind: &str, fields: Json) {
+        if kind == "assistant_message" {
+            // The streamed text already showed the message; just flush any
+            // held-back tail and keep the existing line state.
+            self.flush_stream(true);
+            return;
+        }
         self.ensure_newline();
         let mut out = std::io::stdout();
-        if kind == "assistant_message" {
-            return; // the streamed text already showed the message
-        }
-        render_event(kind, &fields, &mut out, self.json);
+        let safe = crate::session::redact_json(&fields, &self.redactor);
+        render_event(kind, &safe, &mut out, self.json);
     }
 
     fn delta(&mut self, role: Role, text: &str) {
@@ -302,14 +326,15 @@ impl Ui for LineUi {
             return;
         }
         if self.last_role != Some(role) {
+            self.flush_stream(true);
             if self.pending_text {
                 println!();
+                self.pending_text = false;
             }
             self.last_role = Some(role);
         }
-        print!("{text}");
-        let _ = std::io::stdout().flush();
-        self.pending_text = true;
+        self.stream_buf.push_str(text);
+        self.flush_stream(false);
     }
 
     fn approve(&mut self, prompt: &ApprovalPrompt) -> crate::policy::Answer {
@@ -406,23 +431,50 @@ pub struct ChannelUi {
     json: bool,
     /// Non-interactive shortcut: answer every approval with this.
     auto_answer: Option<crate::policy::Answer>,
+    /// Redactor applied to events/deltas before they reach the main thread.
+    redactor: crate::redact::Redactor,
+    /// Unflushed stream tail (held back so a split secret is caught).
+    stream_buf: String,
+    /// Role of the currently buffered stream chunk.
+    stream_role: Option<Role>,
 }
 
 impl ChannelUi {
-    pub fn new(tx: Sender<UiMsg>, json: bool, auto_answer: Option<crate::policy::Answer>) -> ChannelUi {
+    pub fn new(
+        tx: Sender<UiMsg>,
+        json: bool,
+        auto_answer: Option<crate::policy::Answer>,
+        redactor: crate::redact::Redactor,
+    ) -> ChannelUi {
         ChannelUi {
             tx,
             json,
             auto_answer,
+            redactor,
+            stream_buf: String::new(),
+            stream_role: None,
+        }
+    }
+
+    fn flush_stream(&mut self, force: bool) {
+        if self.stream_buf.is_empty() {
+            return;
+        }
+        let out = self.redactor.take_stream(&mut self.stream_buf, force);
+        if !out.is_empty() {
+            let role = self.stream_role.unwrap_or(Role::Coder);
+            let _ = self.tx.send(UiMsg::Delta { role, text: out });
         }
     }
 }
 
 impl Ui for ChannelUi {
     fn event(&mut self, kind: &str, fields: Json) {
+        self.flush_stream(true);
+        let safe = crate::session::redact_json(&fields, &self.redactor);
         let _ = self.tx.send(UiMsg::Event {
             kind: kind.to_string(),
-            fields,
+            fields: safe,
         });
     }
 
@@ -430,10 +482,12 @@ impl Ui for ChannelUi {
         if self.json {
             return;
         }
-        let _ = self.tx.send(UiMsg::Delta {
-            role,
-            text: text.to_string(),
-        });
+        if self.stream_role != Some(role) {
+            self.flush_stream(true);
+            self.stream_role = Some(role);
+        }
+        self.stream_buf.push_str(text);
+        self.flush_stream(false);
     }
 
     fn approve(&mut self, prompt: &ApprovalPrompt) -> crate::policy::Answer {

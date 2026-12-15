@@ -121,6 +121,7 @@ impl Orchestrator {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         paths: HarnessPaths,
+        env: &crate::toml::EnvLookup,
         config: Config,
         store: SessionStore,
         session: u32,
@@ -129,8 +130,7 @@ impl Orchestrator {
         redactor: Redactor,
         options: RunOptions,
     ) -> Result<Orchestrator> {
-        let mcp_servers = crate::mcp::load_servers(&paths, &crate::toml::EnvLookup::from_pairs(&[]))
-            .unwrap_or_default();
+        let mcp_servers = crate::mcp::load_servers(&paths, env).unwrap_or_default();
         let mcp_tools = if mcp_servers.is_empty() {
             Vec::new()
         } else {
@@ -139,9 +139,7 @@ impl Orchestrator {
         };
         let mut checks_list = config.checks.clone();
         // Project-local harness.toml checks override harness-level defaults.
-        if let Ok(project_checks) =
-            checks::load_project_checks(&project_root, &crate::toml::EnvLookup::from_pairs(&[]))
-        {
+        if let Ok(project_checks) = checks::load_project_checks(&project_root, env) {
             for pc in project_checks {
                 if let Some(existing) = checks_list.iter_mut().find(|c| c.name == pc.name) {
                     *existing = pc;
@@ -150,7 +148,7 @@ impl Orchestrator {
                 }
             }
         }
-        let policy = Policy::new(PolicyContext {
+        let mut policy = Policy::new(PolicyContext {
             role: Role::Coder,
             mode,
             session,
@@ -158,6 +156,11 @@ impl Orchestrator {
             workspace_root: None,
             has_task_workspace: false,
         });
+        // Wire `[permissions]` from config.toml into the runtime gate.
+        policy.destructive_git_policy = config.permissions.destructive_git_policy.clone();
+        policy.allow_workspace_writes = config.permissions.allow_workspace_writes;
+        policy.allow_configured_checks = config.permissions.allow_configured_checks;
+        policy.allow_readonly_shell = config.permissions.allow_readonly_shell;
         let exec = ExecContext {
             project_root: project_root.clone(),
             workspace: None,

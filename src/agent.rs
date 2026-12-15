@@ -47,7 +47,10 @@ pub struct ApprovalPrompt {
 /// Record an event to the session log and surface it to the UI.
 pub fn emit(store: &SessionStore, ui: &mut dyn Ui, session: u32, kind: &str, fields: Json) {
     let _ = store.append_event(session, kind, fields.clone());
-    ui.event(kind, fields);
+    // The store redacts on write; the UI path (stdout / `--json`) must get the
+    // same treatment so a secret echoed by a tool or the model can never leak.
+    let safe = crate::session::redact_json(&fields, &store.redactor);
+    ui.event(kind, safe);
 }
 
 /// Compute the tool definitions a role can actually call: the intersection of

@@ -8,7 +8,9 @@
 //!    under `Plans/`).
 //! 2. **Hard boundaries** — out-of-bounds writes, destructive system ops,
 //!    forbidden git operations, secret access: denied in every mode, never
-//!    offered `A`.
+//!    offered `A`. The single documented exception is row 15 with
+//!    `permissions.destructive_git_policy = "ask"`, which downgrades a
+//!    forbidden git command to a per-call (non-`A`) prompt.
 //! 3. **Action classification** (rows 1–15 of the §6 table) — decides whether
 //!    the action is auto-allowed or must be confirmed in each
 //!    [`PermissionMode`].
@@ -57,7 +59,7 @@ pub enum ActionClass {
     Promotion,
     /// Row 13 — write outside the task workspace (hard deny).
     OutOfBounds,
-    /// Row 14 — destructive system ops (hard deny by default).
+    /// Row 14 — destructive system ops (hard deny in every mode).
     Destructive,
     /// Row 15 — forbidden git operations (hard deny by default).
     ForbiddenGit,
@@ -97,12 +99,16 @@ impl ActionClass {
     }
 
     /// Hard denials in every mode (build plan §6 "Hard denials").
+    ///
+    /// Forbidden git (row 15) is handled separately in [`Policy::check`] so
+    /// that `permissions.destructive_git_policy = "ask"` can downgrade it to
+    /// a per-call prompt; it is never offered `A`.
     pub fn is_hard_deny(self) -> bool {
-        matches!(self, ActionClass::OutOfBounds | ActionClass::ForbiddenGit)
+        matches!(self, ActionClass::OutOfBounds)
     }
 
-    /// Destructive system ops (#14): denied by default; never auto in any
-    /// mode. Per-call explicit approval can allow it in Ask first.
+    /// Destructive system ops (#14): denied in every mode, never offered `A`
+    /// and never downgraded to a per-call prompt.
     pub fn is_destructive_system(self) -> bool {
         matches!(self, ActionClass::Destructive)
     }
@@ -115,49 +121,75 @@ impl ActionClass {
 /// destructive/forbidden is a hard deny; anything matching network/deploy
 /// patterns is marked external.
 pub fn classify_shell(command: &str) -> ActionClass {
+    classify_shell_at(command, 0)
+}
+
+/// Severity ordering across classes (higher = the whole line inherits it).
+fn class_rank(x: ActionClass) -> u32 {
+    match x {
+        ActionClass::ForbiddenGit => 100,
+        ActionClass::Destructive => 95,
+        ActionClass::Deploy => 90,
+        ActionClass::ExternalDestructive => 85,
+        ActionClass::External => 80,
+        ActionClass::Shell => 50,
+        ActionClass::ShellReadOnly => 10,
+        _ => 40,
+    }
+}
+
+fn worst_of(a: ActionClass, b: ActionClass) -> ActionClass {
+    if class_rank(b) > class_rank(a) {
+        b
+    } else {
+        a
+    }
+}
+
+fn classify_shell_at(command: &str, depth: usize) -> ActionClass {
     let trimmed = command.trim();
     if trimmed.is_empty() {
         return ActionClass::Shell;
     }
-    // A command may chain with `;`, `&&`, `||`, `|`, newlines: classify on the
-    // most dangerous segment (if any segment is forbidden → whole line is).
-    let segments = split_shell_segments(trimmed);
+    // A command may chain with `;`, `&&`, `||`, `|`, newlines, and may embed
+    // other commands via `$(…)`, backticks or `sh -c '…'`: classify on the
+    // most dangerous sub-command (if any segment is forbidden → whole line is).
     let mut worst: Option<ActionClass> = None;
-    let mut precedence = |c: ActionClass| {
-        let rank = |x: ActionClass| match x {
-            ActionClass::ForbiddenGit => 100,
-            ActionClass::Destructive => 95,
-            ActionClass::Deploy => 90,
-            ActionClass::ExternalDestructive => 85,
-            ActionClass::External => 80,
-            ActionClass::Shell => 50,
-            ActionClass::ShellReadOnly => 10,
-            _ => 40,
-        };
-        if worst.map(|w| rank(c) > rank(w)).unwrap_or(true) {
-            worst = Some(c);
-        }
+    let mut fold = |c: ActionClass| {
+        worst = Some(match worst {
+            Some(w) => worst_of(w, c),
+            None => c,
+        });
     };
-    for seg in &segments {
-        precedence(classify_shell_segment(seg));
+    for seg in split_shell_segments(trimmed) {
+        // Command substitutions run inside the segment.
+        for inner in extract_substitutions(&seg) {
+            fold(classify_shell_at(&inner, depth + 1));
+        }
+        // An output redirection turns even a read-only-looking command into a
+        // file write (`echo hi > file`).
+        if has_unquoted_redirect(&seg) {
+            fold(ActionClass::Shell);
+        }
+        fold(classify_shell_segment(&seg, depth));
     }
     worst.unwrap_or(ActionClass::Shell)
 }
 
-fn classify_shell_segment(seg: &str) -> ActionClass {
-    // Strip leading env assignments (`FOO=bar cmd`) and common wrappers.
-    let mut words: Vec<&str> = seg.split_whitespace().collect();
+fn classify_shell_segment(seg: &str, depth: usize) -> ActionClass {
+    // Tokenize respecting quotes so `sh -c 'rm -rf /'` keeps its script
+    // argument intact and quoted `"~"` / `"$HOME"` targets compare correctly.
+    let mut words: Vec<String> = split_words_quoted(seg);
     while !words.is_empty() && words[0].contains('=') && !words[0].starts_with('-') {
         words.remove(0);
     }
-    // Strip wrapper commands: `sudo` itself is a destructive-system hint.
     if words.is_empty() {
         return ActionClass::Shell;
     }
-    // Handle `/usr/bin/env`, `command`, `time`, `nohup`.
+    // Strip wrapper commands: `env`, `command`, `time`, `nohup`, `nice`.
     let mut idx = 0;
     while idx < words.len()
-        && matches!(words[idx], "env" | "command" | "time" | "nohup" | "nice" | "ionice")
+        && matches!(words[idx].as_str(), "env" | "command" | "time" | "nohup" | "nice" | "ionice")
     {
         idx += 1;
         // skip flags of the wrapper
@@ -168,25 +200,26 @@ fn classify_shell_segment(seg: &str) -> ActionClass {
     if idx >= words.len() {
         return ActionClass::Shell;
     }
-    let prog = words[idx];
+    let prog = words[idx].as_str();
     let prog_base = prog.rsplit('/').next().unwrap_or(prog);
-    let args: Vec<&str> = words[idx + 1..].to_vec();
+    let args: Vec<&str> = words[idx + 1..].iter().map(|s| s.as_str()).collect();
 
     if prog_base == "sudo" || prog_base == "su" {
         return ActionClass::Destructive;
     }
+    // `sh -c '…'` / `bash -lc '…'` / `eval '…'`: classify the nested script.
+    if depth < 4 {
+        if let Some(inner) = shell_c_inner(seg, prog_base) {
+            let nested = classify_shell_at(&inner, depth + 1);
+            if prog_base == "eval" {
+                return worst_of(ActionClass::Shell, nested);
+            }
+            return worst_of(ActionClass::Shell, nested);
+        }
+    }
     match prog_base {
         "rm" => {
-            let text = args.join(" ");
-            // `rm -rf /`-style destructive system ops.
-            let recursive = args
-                .iter()
-                .any(|a| a.starts_with('-') && (a.contains('r') || a.contains('R')));
-            let targets_root = args.iter().any(|a| {
-                let t = a.trim_end_matches('/');
-                *a == "/" || t == "/" || a.starts_with("/etc") || a.starts_with("/usr") || a.starts_with("/bin") || a.starts_with("/boot") || a.starts_with("/var")
-            });
-            if targets_root || (recursive && text.contains(" ~")) {
+            if rm_targets_system(&args) {
                 ActionClass::Destructive
             } else {
                 // Deletion inside the workspace is allowed but ask-first (row 3).
@@ -256,6 +289,246 @@ fn classify_shell_segment(seg: &str) -> ActionClass {
         "less" | "more" | "strings" => ActionClass::ShellReadOnly,
         _ => ActionClass::Shell,
     }
+}
+
+/// Split a command into words, honoring single/double quotes and stripping the
+/// quotes from the resulting tokens.
+fn split_words_quoted(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut in_single = false;
+    let mut in_double = false;
+    for c in line.chars() {
+        match c {
+            '\'' if !in_double => in_single = !in_single,
+            '"' if !in_single => in_double = !in_double,
+            c if c.is_whitespace() && !in_single && !in_double => {
+                if !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                }
+            }
+            c => cur.push(c),
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+/// If the segment is `sh`/`bash`/`dash`/`zsh`/`ksh`/`eval` with a `-c` script
+/// (or `eval`'s argument), return the nested script text.
+fn shell_c_inner(seg: &str, prog_base: &str) -> Option<String> {
+    const SHELLS: [&str; 7] = ["sh", "bash", "dash", "zsh", "ksh", "ash", "eval"];
+    if !SHELLS.contains(&prog_base) {
+        return None;
+    }
+    let words = split_words_quoted(seg);
+    // Skip leading env assignments and wrappers to find the program again.
+    let mut idx = 0;
+    while idx < words.len()
+        && (words[idx].contains('=') && !words[idx].starts_with('-')
+            || matches!(words[idx].as_str(), "env" | "command" | "time" | "nohup" | "nice" | "ionice"))
+    {
+        idx += 1;
+        while idx < words.len() && words[idx].starts_with('-') {
+            idx += 1;
+        }
+    }
+    if prog_base == "eval" {
+        let rest: Vec<&str> = words[idx + 1..].iter().map(|s| s.as_str()).collect();
+        if rest.is_empty() {
+            return None;
+        }
+        return Some(rest.join(" "));
+    }
+    let mut j = idx + 1;
+    while j < words.len() {
+        let w = words[j].as_str();
+        if w == "-c" || (w.starts_with('-') && !w.starts_with("--") && w.contains('c')) {
+            return words.get(j + 1).cloned();
+        }
+        if !w.starts_with('-') {
+            // e.g. `bash script.sh` — not an inline script.
+            return None;
+        }
+        j += 1;
+    }
+    None
+}
+
+/// Extract `$(…)` and backtick substitutions from a segment (outside single
+/// quotes).
+fn extract_substitutions(seg: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let chars: Vec<char> = seg.chars().collect();
+    let mut i = 0usize;
+    let mut in_single = false;
+    let mut in_double = false;
+    while i < chars.len() {
+        let c = chars[i];
+        match c {
+            '\'' if !in_double => {
+                in_single = !in_single;
+                i += 1;
+            }
+            '"' if !in_single => {
+                in_double = !in_double;
+                i += 1;
+            }
+            '$' if !in_single && chars.get(i + 1) == Some(&'(') => {
+                let mut depth = 1usize;
+                let mut j = i + 2;
+                while j < chars.len() && depth > 0 {
+                    match chars[j] {
+                        '(' => depth += 1,
+                        ')' => depth -= 1,
+                        _ => {}
+                    }
+                    j += 1;
+                }
+                if depth == 0 {
+                    let inner: String = chars[i + 2..j - 1].iter().collect();
+                    if !inner.trim().is_empty() && !inner.trim_start().starts_with('(') {
+                        out.push(inner);
+                    }
+                    i = j;
+                } else {
+                    i += 1;
+                }
+            }
+            '`' if !in_single => {
+                let mut j = i + 1;
+                while j < chars.len() && chars[j] != '`' {
+                    j += 1;
+                }
+                if j < chars.len() {
+                    let inner: String = chars[i + 1..j].iter().collect();
+                    if !inner.trim().is_empty() {
+                        out.push(inner);
+                    }
+                    i = j + 1;
+                } else {
+                    i += 1;
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    out
+}
+
+/// Does the segment contain an unquoted output redirection (`>`, `>>`)?
+/// File-descriptor duplications (`2>&1`, `>&2`) are not writes.
+fn has_unquoted_redirect(seg: &str) -> bool {
+    let mut chars = seg.chars().peekable();
+    let mut in_single = false;
+    let mut in_double = false;
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' if !in_double => in_single = !in_single,
+            '"' if !in_single => in_double = !in_double,
+            '>' if !in_single && !in_double => {
+                if chars.peek() == Some(&'&') {
+                    // `2>&1` / `>&2` — fd duplication, not a file write.
+                    chars.next();
+                } else {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Is `t` a system root path (`/`, `/etc…`, `/usr…`, `/var…`, …)?
+/// Boundary-aware: `/varxxx` is not `/var`.
+fn is_system_path(t: &str) -> bool {
+    if t == "/" {
+        return true;
+    }
+    let t = t.trim_end_matches('/');
+    const ROOTS: [&str; 12] = [
+        "/etc", "/usr", "/bin", "/boot", "/var", "/lib", "/lib64", "/sbin", "/sys", "/proc",
+        "/dev", "/root",
+    ];
+    ROOTS.iter().any(|r| {
+        t == *r || (t.len() > r.len() && t.starts_with(r) && t.as_bytes()[r.len()] == b'/')
+    })
+}
+
+/// True when an `rm` invocation targets system paths or the home directory
+/// (quoted `"~"`, `"$HOME"`, `~/…` included).
+fn rm_targets_system(args: &[&str]) -> bool {
+    let mut recursive = false;
+    for a in args {
+        if a.starts_with('-') {
+            if a.contains('r') || a.contains('R') {
+                recursive = true;
+            }
+            continue;
+        }
+        if is_system_path(a) {
+            return true;
+        }
+        if recursive {
+            let t = a.trim_end_matches('/');
+            if t == "~"
+                || t.starts_with("~/")
+                || t == "$HOME"
+                || t.starts_with("$HOME/")
+                || t == "${HOME}"
+                || t.starts_with("${HOME}/")
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// True when any command in `cmd` (across segments, substitutions and `sh -c`
+/// scripts) is an `rm` or `mv` — row 3 (workspace-write-destructive).
+fn is_workspace_mutating(cmd: &str) -> bool {
+    is_workspace_mutating_at(cmd, 0)
+}
+
+fn is_workspace_mutating_at(cmd: &str, depth: usize) -> bool {
+    if depth > 4 {
+        return false;
+    }
+    for seg in split_shell_segments(cmd) {
+        for inner in extract_substitutions(&seg) {
+            if is_workspace_mutating_at(&inner, depth + 1) {
+                return true;
+            }
+        }
+        let words = split_words_quoted(&seg);
+        let mut idx = 0;
+        while idx < words.len()
+            && ((words[idx].contains('=') && !words[idx].starts_with('-'))
+                || matches!(words[idx].as_str(), "env" | "command" | "time" | "nohup" | "nice" | "ionice"))
+        {
+            idx += 1;
+            while idx < words.len() && words[idx].starts_with('-') {
+                idx += 1;
+            }
+        }
+        let Some(prog) = words.get(idx) else {
+            continue;
+        };
+        let base = prog.rsplit('/').next().unwrap_or(prog.as_str());
+        if base == "rm" || base == "mv" {
+            return true;
+        }
+        if let Some(inner) = shell_c_inner(&seg, base) {
+            if is_workspace_mutating_at(&inner, depth + 1) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn classify_git(args: &[&str]) -> ActionClass {
@@ -335,32 +608,58 @@ fn classify_git(args: &[&str]) -> ActionClass {
 }
 
 /// Split a shell line on top-level `;`, `&&`, `||`, `|`, and newlines while
-/// respecting simple single/double quotes.
+/// respecting simple single/double quotes, backticks and `$(…)` nesting.
 fn split_shell_segments(line: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut chars = line.chars().peekable();
     let mut in_single = false;
     let mut in_double = false;
+    let mut in_backtick = false;
+    let mut paren_depth: usize = 0;
     while let Some(c) = chars.next() {
         match c {
-            '\'' if !in_double => {
+            '\'' if !in_double && !in_backtick => {
                 in_single = !in_single;
                 cur.push(c);
             }
-            '"' if !in_single => {
+            '"' if !in_single && !in_backtick => {
                 in_double = !in_double;
                 cur.push(c);
             }
-            ';' | '\n' if !in_single && !in_double => {
+            '`' if !in_single => {
+                in_backtick = !in_backtick;
+                cur.push(c);
+            }
+            '(' if !in_single => {
+                // `$(` … `)` (also plain subshell grouping keeps parens balanced).
+                if paren_depth > 0 || cur.trim_end().ends_with('$') {
+                    paren_depth += 1;
+                }
+                cur.push(c);
+            }
+            ')' if !in_single && paren_depth > 0 => {
+                paren_depth -= 1;
+                cur.push(c);
+            }
+            ';' | '\n' if !in_single && !in_double && !in_backtick && paren_depth == 0 => {
                 if !cur.trim().is_empty() {
                     out.push(cur.trim().to_string());
                 }
                 cur.clear();
             }
-            '&' | '|' if !in_single && !in_double => {
+            '&' | '|' if !in_single && !in_double && !in_backtick && paren_depth == 0 => {
+                // `2>&1`, `>&2`, `&>…` are redirection operators, not separators.
+                if c == '&' && cur.ends_with('>') {
+                    cur.push(c);
+                    continue;
+                }
+                if c == '|' && cur.ends_with('>') {
+                    // `>|file` (noclobber override) — keep the segment intact.
+                    cur.push(c);
+                    continue;
+                }
                 // `&&` / `||` are separators; a single `&`/`|` is a pipe too.
-                let _ = chars.peek();
                 if !cur.trim().is_empty() {
                     out.push(cur.trim().to_string());
                 }
@@ -569,11 +868,39 @@ fn relative_target(ctx: &PolicyContext, raw: &str) -> String {
     crate::roles::normalize_rel(raw).unwrap_or_else(|| raw.trim().to_string())
 }
 
+/// Hard boundary: reading/printing secret values is denied in every mode.
+/// Flags reads whose target names a `.env` file (`.env`, `.env.local`, …) or
+/// a `.harness` directory.
+fn secret_target_reason(req: &ToolCallRequest) -> Option<String> {
+    let raw = req
+        .arguments
+        .get("path")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    for part in raw.split(|c| c == '/' || c == '\\') {
+        let p = part.trim_matches('"').trim_matches('\'');
+        if p == ".env" || p.starts_with(".env.") || p == ".harness" {
+            return Some(format!(
+                "reading secret values is denied in every mode (path contains '{part}')"
+            ));
+        }
+    }
+    None
+}
+
 /// Compute the class of a built-in call, together with a possible hard-deny
 /// reason (checked by the gate before mode logic).
 fn classify_builtin(req: &ToolCallRequest, ctx: &PolicyContext) -> (ActionClass, Option<String>) {
     match req.tool {
         Tool::Read | Tool::Grep | Tool::Glob | Tool::ListChecks | Tool::VerifyDiff => {
+            // Hard boundary: reading/printing secret values is denied in every
+            // mode. `.env` files carry runtime secrets and `~/.harness` holds
+            // stored approvals/config — neither may be read by the model.
+            if matches!(req.tool, Tool::Read | Tool::Grep) {
+                if let Some(reason) = secret_target_reason(req) {
+                    return (ActionClass::OutOfBounds, Some(reason));
+                }
+            }
             (ActionClass::ReadOnly, None)
         }
         Tool::RunCheck => (ActionClass::CheckRun, None),
@@ -650,22 +977,14 @@ fn classify_builtin(req: &ToolCallRequest, ctx: &PolicyContext) -> (ActionClass,
                 .unwrap_or("");
             // `rm` inside the workspace is row 3 (destructive-in-workspace, ask).
             let class = classify_shell(cmd);
-            let first = cmd.split_whitespace().next().unwrap_or("");
-            let first_base = first.rsplit('/').next().unwrap_or(first);
-            let class = if class == ActionClass::Shell && first_base == "rm" {
+            let class = if class == ActionClass::Shell && is_workspace_mutating(cmd) {
                 ActionClass::WorkspaceWriteDestructive
             } else {
                 class
             };
-            // Destructive git is denied in the workspace too (V1).
-            if class == ActionClass::ForbiddenGit {
-                return (
-                    ActionClass::ForbiddenGit,
-                    Some(format!(
-                        "forbidden git operation denied in all modes: {cmd}"
-                    )),
-                );
-            }
+            // Forbidden git (row 15) is decided in `Policy::check` so that
+            // `permissions.destructive_git_policy = "ask"` can downgrade it to
+            // a per-call prompt (never `A`); the default is a hard deny.
             (class, None)
         }
         Tool::WritePlan => {
@@ -707,6 +1026,15 @@ pub struct Policy {
     pub ctx: PolicyContext,
     /// Destructive git policy: "deny" (default) or "ask".
     pub destructive_git_policy: String,
+    /// `permissions.allow_workspace_writes`: auto-allow workspace writes in
+    /// Non-destructive mode (default true).
+    pub allow_workspace_writes: bool,
+    /// `permissions.allow_configured_checks`: auto-allow configured checks in
+    /// Non-destructive mode (default true).
+    pub allow_configured_checks: bool,
+    /// `permissions.allow_readonly_shell`: auto-allow read-only shell commands
+    /// in Non-destructive mode (default true).
+    pub allow_readonly_shell: bool,
     /// Session approvals helper (loads `approvals.json`).
     pub store: Option<SessionStore>,
     /// In-memory approvals loaded for this session.
@@ -718,6 +1046,9 @@ impl Policy {
         Policy {
             ctx,
             destructive_git_policy: "deny".to_string(),
+            allow_workspace_writes: true,
+            allow_configured_checks: true,
+            allow_readonly_shell: true,
             store: None,
             approvals: Vec::new(),
         }
@@ -896,11 +1227,10 @@ impl Policy {
                 matches!(class, ActionClass::Deploy | ActionClass::ExternalDestructive)
             }
             PermissionMode::NonDestructive => match class {
-                ActionClass::ReadOnly
-                | ActionClass::WorkspaceWrite
-                | ActionClass::CheckRun
-                | ActionClass::ShellReadOnly
-                | ActionClass::WorkspaceGitWrite => false,
+                ActionClass::ReadOnly | ActionClass::WorkspaceGitWrite => false,
+                ActionClass::WorkspaceWrite => !self.allow_workspace_writes,
+                ActionClass::CheckRun => !self.allow_configured_checks,
+                ActionClass::ShellReadOnly => !self.allow_readonly_shell,
                 _ => true,
             },
             PermissionMode::Ask => true,
@@ -1211,6 +1541,156 @@ mod tests {
         // Chained commands take the worst segment.
         assert_eq!(classify_shell("ls && git reset --hard"), ActionClass::ForbiddenGit);
         assert_eq!(classify_shell("echo ok; curl https://x"), ActionClass::External);
+    }
+
+    #[test]
+    fn shell_classification_edges_chains_substitutions_quotes_redirects() {
+        // Destructive system ops are recognized in every position, not only
+        // when the command starts with `rm`.
+        assert_eq!(classify_shell("cd x && rm -rf /"), ActionClass::Destructive);
+        assert_eq!(classify_shell("true; rm -rf /etc"), ActionClass::Destructive);
+        assert_eq!(classify_shell("rm -rf /var/lib/x"), ActionClass::Destructive);
+        assert_eq!(classify_shell("rm -rf \"/var/lib/x\""), ActionClass::Destructive);
+        assert_eq!(classify_shell("rm -rf \"$HOME\""), ActionClass::Destructive);
+        assert_eq!(classify_shell("rm -rf \"$HOME/\""), ActionClass::Destructive);
+        assert_eq!(classify_shell("rm -rf \"~\""), ActionClass::Destructive);
+        assert_eq!(classify_shell("rm -rf '~'"), ActionClass::Destructive);
+        assert_eq!(classify_shell("rm -rf ~/projects"), ActionClass::Destructive);
+        // Boundary-aware: `/varxxx` is not `/var`.
+        assert_eq!(classify_shell("rm -rf /varxxx"), ActionClass::Shell);
+        // Command substitution and backticks are classified by inner command.
+        assert_eq!(classify_shell("echo $(rm -rf /)"), ActionClass::Destructive);
+        assert_eq!(classify_shell("echo `git reset --hard`"), ActionClass::ForbiddenGit);
+        assert_eq!(classify_shell("ls $(git status)"), ActionClass::ReadOnly);
+        // `sh -c` nested scripts are classified by their content.
+        assert_eq!(classify_shell("sh -c 'rm -rf /'"), ActionClass::Destructive);
+        assert_eq!(classify_shell("bash -lc \"git reset --hard\""), ActionClass::ForbiddenGit);
+        // A nested shell script is conservative by design: at least `Shell`.
+        assert_eq!(classify_shell("sh -c 'ls -la'"), ActionClass::Shell);
+        // Output redirection writes a file: not read-only.
+        assert_eq!(classify_shell("echo hi > out.txt"), ActionClass::Shell);
+        assert_eq!(classify_shell("cat a.txt >> b.txt"), ActionClass::Shell);
+        // File-descriptor duplication is not a file write.
+        assert_eq!(classify_shell("ls 2>&1"), ActionClass::ShellReadOnly);
+    }
+
+    #[test]
+    fn workspace_mutating_rm_is_destructive_in_workspace_in_any_position() {
+        // Row 3: `rm`/`mv` anywhere in a chained or nested command ask in
+        // Non-destructive mode (not auto-allowed as plain `Shell` would not
+        // be — both ask, but the recorded class must be the destructive row).
+        let p = Policy::new(ctx(Role::Coder, PermissionMode::NonDestructive));
+        for cmd in [
+            "rm -rf target",
+            "cd sub && rm -f file.txt",
+            "echo hi; rm file.txt",
+            "sh -c 'rm file.txt'",
+            "echo $(rm file.txt)",
+            "mv a.txt b.txt",
+            "true && mv a.txt b.txt",
+        ] {
+            assert!(
+                matches!(p.check_shell(cmd), Decision::Ask { class, .. } if class == ActionClass::WorkspaceWriteDestructive),
+                "expected workspace-write-destructive ask for `{cmd}`, got {:?}",
+                p.check_shell(cmd)
+            );
+        }
+    }
+
+    #[test]
+    fn destructive_git_policy_deny_default_and_ask_downgrades_to_prompt() {
+        // Default: row 15 is a hard deny in every mode.
+        let p = Policy::new(ctx(Role::Coder, PermissionMode::NonDestructive));
+        assert!(p.check_shell("git reset --hard").is_denied());
+        // With `destructive_git_policy = "ask"` it becomes a per-call prompt,
+        // never `A`.
+        let mut pa = Policy::new(ctx(Role::Coder, PermissionMode::NonDestructive));
+        pa.destructive_git_policy = "ask".to_string();
+        let d = pa.check_shell("git reset --hard");
+        assert!(
+            matches!(d, Decision::Ask { can_always: false, .. }),
+            "expected non-A ask, got {d:?}"
+        );
+        // The ask is honored per call only: `y` allows, `a` is refused.
+        let req = bash("git reset --hard");
+        let resolved = pa.apply_answer(&req, &d, Answer::Yes).unwrap();
+        assert!(resolved.allowed && !resolved.persisted);
+        assert!(pa.apply_answer(&req, &d, Answer::Always).is_err());
+        // `deny` stays a hard deny in Auto and Ask modes too.
+        for mode in [PermissionMode::Ask, PermissionMode::Auto] {
+            let p = Policy::new(ctx(Role::Coder, mode));
+            assert!(p.check_shell("git reset --hard").is_denied());
+        }
+    }
+
+    #[test]
+    fn reading_secret_files_is_a_hard_denial_in_every_mode() {
+        for mode in [PermissionMode::Ask, PermissionMode::Auto, PermissionMode::NonDestructive] {
+            let p = Policy::new(ctx(Role::Coder, mode));
+            for path in [".env", ".env.local", "config/.env", ".harness/config.toml"] {
+                let r = ToolCallRequest::builtin(
+                    Tool::Read,
+                    Json::obj(vec![("path", Json::str(path))]),
+                );
+                let d = p.check(&r);
+                assert!(
+                    d.is_denied(),
+                    "mode {mode:?}: read '{path}' must be denied, got {d:?}"
+                );
+                let g = ToolCallRequest::builtin(
+                    Tool::Grep,
+                    Json::obj(vec![("pattern", Json::str("KEY")), ("path", Json::str(path))]),
+                );
+                assert!(
+                    p.check(&g).is_denied(),
+                    "mode {mode:?}: grep '{path}' must be denied"
+                );
+            }
+            // Ordinary files still read fine.
+            let ok = ToolCallRequest::builtin(
+                Tool::Read,
+                Json::obj(vec![("path", Json::str("src/main.rs"))]),
+            );
+            assert!(p.check(&ok).is_allowed() || p.check(&ok).needs_ask());
+            // A name that merely contains `.env` as a substring is not a target.
+            let other = ToolCallRequest::builtin(
+                Tool::Read,
+                Json::obj(vec![("path", Json::str("docs/environment.md"))]),
+            );
+            assert!(!p.check(&other).is_denied(), "unrelated path must not be denied");
+        }
+    }
+
+    #[test]
+    fn config_permission_flags_gate_non_destructive_auto_allow() {
+        // Defaults auto-allow workspace writes, configured checks, and
+        // read-only shell in Non-destructive mode.
+        let p = Policy::new(ctx(Role::Coder, PermissionMode::NonDestructive));
+        let w = write("/tmp/ws/repo/a.rs");
+        assert!(p.check(&w).is_allowed());
+        let rc = ToolCallRequest::builtin(Tool::RunCheck, Json::obj(vec![("name", Json::str("build"))]));
+        assert!(p.check(&rc).is_allowed());
+        assert!(p.check_shell("ls -la").is_allowed());
+
+        // Turning each flag off turns those safe rows into prompts.
+        let mut no_writes = Policy::new(ctx(Role::Coder, PermissionMode::NonDestructive));
+        no_writes.allow_workspace_writes = false;
+        assert!(matches!(no_writes.check(&w), Decision::Ask { .. }));
+
+        let mut no_checks = Policy::new(ctx(Role::Coder, PermissionMode::NonDestructive));
+        no_checks.allow_configured_checks = false;
+        assert!(matches!(no_checks.check(&rc), Decision::Ask { .. }));
+
+        let mut no_ro_shell = Policy::new(ctx(Role::Coder, PermissionMode::NonDestructive));
+        no_ro_shell.allow_readonly_shell = false;
+        assert!(matches!(no_ro_shell.check_shell("ls -la"), Decision::Ask { .. }));
+        // Other modes are unaffected by the flags.
+        let mut ask = Policy::new(ctx(Role::Coder, PermissionMode::Ask));
+        ask.allow_workspace_writes = false;
+        assert!(matches!(ask.check(&w), Decision::Ask { .. }));
+        let mut auto = Policy::new(ctx(Role::Coder, PermissionMode::Auto));
+        auto.allow_workspace_writes = false;
+        assert!(auto.check(&w).is_allowed());
     }
 
     #[test]

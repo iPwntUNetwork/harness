@@ -851,8 +851,21 @@ fn overlay_dirty_state(
             }
             continue;
         }
-        // Rename source may still exist on disk (copy, not rename) — handled
-        // by its own status entry when git reports it; nothing to do here.
+        // Rename/copy entries carry the original path. After the index was
+        // mirrored, the worktree still holds the old file from HEAD; if the
+        // original project no longer has it on disk (a real move), remove it
+        // in the workspace too so `git status` matches the original.
+        if entry.code.starts_with('R') || entry.code.starts_with('C') {
+            if let Some(orig) = &entry.orig_path {
+                if let Some(orel) = clean_rel_path(orig) {
+                    let osrc = join_rel(project_root, &orel);
+                    if fs::symlink_metadata(&osrc).is_err() {
+                        let odst = join_rel(repo_dir, &orel);
+                        let _ = remove_path(&odst);
+                    }
+                }
+            }
+        }
         if fs::symlink_metadata(&src).is_err() {
             // A staged add deleted from the worktree (AD) has no source file:
             // recreate the "added then removed" state by keeping the index
@@ -1206,6 +1219,10 @@ pub struct NameStatus {
 
 /// Parse `git diff --name-status -z` output. For renames the status token is
 /// `R100` (similarity score suffix); the kind is the first letter.
+///
+/// git emits the **old** path first, then the **new** path for `R`/`C`
+/// entries (`R100\0old.txt\0new.txt\0`), unlike `git status --porcelain -z`
+/// which emits new first.
 pub fn parse_name_status_z(raw: &str) -> Vec<NameStatus> {
     let mut out = Vec::new();
     let mut it = raw.split('\0');
@@ -1215,21 +1232,21 @@ pub fn parse_name_status_z(raw: &str) -> Vec<NameStatus> {
         }
         let kind_full = tok.to_string();
         let kind = kind_full.chars().next().unwrap_or('?').to_string();
-        let Some(path) = it.next() else { break };
-        if path.is_empty() {
+        let Some(first) = it.next() else { break };
+        if first.is_empty() {
             continue;
         }
         if kind == "R" || kind == "C" {
-            let Some(orig) = it.next() else { break };
+            let Some(second) = it.next() else { break };
             out.push(NameStatus {
                 kind,
-                path: path.to_string(),
-                orig_path: Some(orig.to_string()),
+                path: second.to_string(),
+                orig_path: Some(first.to_string()),
             });
         } else {
             out.push(NameStatus {
                 kind,
-                path: path.to_string(),
+                path: first.to_string(),
                 orig_path: None,
             });
         }
@@ -1636,7 +1653,8 @@ mod tests {
 
     #[test]
     fn parse_name_status_z_handles_renames() {
-        let raw = "M\0a.txt\0D\0b.txt\0A\0c.txt\0R100\0new.txt\0old.txt\0";
+        // Real git order: `git diff --name-status -z` emits the old path first.
+        let raw = "M\0a.txt\0D\0b.txt\0A\0c.txt\0R100\0old.txt\0new.txt\0";
         let ns = parse_name_status_z(raw);
         assert_eq!(ns.len(), 4);
         assert_eq!(ns[0], NameStatus { kind: "M".into(), path: "a.txt".into(), orig_path: None });
@@ -1721,6 +1739,39 @@ mod tests {
         assert!(!Path::new(&info.task_dir).exists());
         let wl = run_with_timeout("git", &["worktree", "list"], Some(&project), Duration::from_secs(30)).unwrap();
         assert!(!wl.stdout.contains(&info.work_dir), "worktree still registered: {}", wl.stdout);
+    }
+
+    #[test]
+    fn git_workspace_overlays_staged_rename_without_verify_failure() {
+        // Regression: a staged `git mv` leaves the old path absent on disk;
+        // the worktree must drop it too so status verification succeeds.
+        let base = tmp("git-rename");
+        let project = base.join("project");
+        fs::create_dir_all(&project).unwrap();
+        init_git_repo(&project);
+        fs::write(project.join("old.txt"), "content\n").unwrap();
+        fs::write(project.join("keep.txt"), "k\n").unwrap();
+        commit_all(&project, "init");
+        git_cmd(&project, &["mv", "old.txt", "renamed.txt"]);
+
+        let hp = HarnessPaths::at(base.join("home"));
+        let out = create_workspace(&hp, 1, "rename", &project, u64::MAX, u64::MAX)
+            .expect("staged rename must not fail overlay verification");
+        let info = match out {
+            CreateOutcome::Created(i) => i,
+            other => panic!("unexpected {other:?}"),
+        };
+        let ws = Path::new(&info.work_dir);
+        assert_eq!(fs::read_to_string(ws.join("renamed.txt")).unwrap(), "content\n");
+        assert!(
+            !ws.join("old.txt").exists(),
+            "old rename source must not linger in the worktree"
+        );
+        let orig = status_entries(&project).unwrap();
+        let wss = status_entries(ws).unwrap();
+        assert_eq!(status_canonical(&orig), status_canonical(&wss));
+        remove_workspace(&info).unwrap();
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]

@@ -1464,3 +1464,161 @@ fn release_scripts_are_present_and_wellformed() {
         assert!(text.contains(topic), "user guide missing section: {topic}");
     }
 }
+
+// ---------------------------------------------------------------------------
+// Bug-sweep regressions: approval prompts from the interactive REPL
+// ---------------------------------------------------------------------------
+
+/// Minimal native NDJSON stream body for a plain text answer.
+fn native_stream_text(text: &str) -> String {
+    let line1 = format!(
+        r#"{{"model":"test:model","message":{{"role":"assistant","content":{}}},"done":false}}"#,
+        common::json_str(text)
+    );
+    let line2 = r#"{"model":"test:model","message":{"role":"assistant","content":""},"done":true,"done_reason":"stop","prompt_eval_count":20,"eval_count":5}"#;
+    format!("{line1}\n{line2}\n")
+}
+
+/// Minimal native NDJSON stream body for one tool call.
+fn native_stream_tool_call(name: &str, args: &str) -> String {
+    let line1 = format!(
+        r#"{{"model":"test:model","message":{{"role":"assistant","content":"","tool_calls":[{{"id":"call_test_1","function":{{"index":0,"name":{},"arguments":{}}}}}]}},"done":false}}"#,
+        common::json_str(name),
+        args
+    );
+    let line2 = r#"{"model":"test:model","message":{"role":"assistant","content":""},"done":true,"done_reason":"stop","prompt_eval_count":20,"eval_count":5}"#;
+    format!("{line1}\n{line2}\n")
+}
+
+/// A mock route matching POST /api/chat, optionally filtered by substrings.
+fn chat_body_route(needles: &[&str], body: &str, times: Option<u32>) -> String {
+    let mut parts = vec![
+        r#""method":"POST""#.to_string(),
+        r#""path":"/api/chat""#.to_string(),
+        r#""content_type":"application/x-ndjson""#.to_string(),
+        format!("\"body\":{}", common::json_str(body)),
+        format!(
+            "\"body_contains\":[{}]",
+            needles.iter().map(|n| common::json_str(n)).collect::<Vec<_>>().join(",")
+        ),
+    ];
+    if let Some(t) = times {
+        parts.push(format!("\"times\":{t}"));
+    }
+    format!("{{{}}}", parts.join(","))
+}
+
+/// Run the binary with stdin fed from a background thread that can delay and
+/// then close stdin (so the REPL sees EOF after the scripted answer). Returns
+/// the output plus whether the process finished within `timeout`.
+#[test]
+fn repl_interactive_approval_prompt_reads_answer_without_deadlock() {
+    // Regression: the REPL's stdin reader thread holds stdin's lock, so the
+    // main-thread approval prompt used to deadlock (all other tests pass
+    // `--yes`). Drive an Ask-class tool (`bash` row 6) in Non-destructive
+    // mode WITHOUT `--yes` and answer `y` on stdin.
+    let routes = [
+        // Manager final judgement after the Coder report.
+        chat_body_route(
+            &["Coder report"],
+            &native_stream_text("All acceptance criteria met. Status: complete."),
+            Some(1),
+        ),
+        // Coder final answer after the tool result.
+        chat_body_route(
+            &[r#""role":"tool""#],
+            &native_stream_text("Ran the command. Status: complete."),
+            Some(1),
+        ),
+        // Coder first turn: propose an Ask-class shell command.
+        chat_body_route(
+            &["Work inside the task workspace"],
+            &native_stream_tool_call(
+                "bash",
+                r#"{"command":"python3 -c \"print('hi-from-coder')\""}"#,
+            ),
+            Some(1),
+        ),
+        // Manager first turn: delegate.
+        chat_body_route(
+            &["Say hello via the shell"],
+            &native_stream_tool_call(
+                "delegate_coder",
+                r#"{"task":"hello","brief":"Run echo hi via the shell and report","acceptance_criteria":"shell command executed"}"#,
+            ),
+            Some(1),
+        ),
+    ];
+    let mock = common::Mock::start(&routes.join(","));
+    let home = fresh_home("repl-approve");
+    let proj = project_dir("repl-approve");
+    fs::create_dir_all(&home).unwrap();
+    fs::write(
+        home.join("config.toml"),
+        format!(
+            "[general]\nprotocol = \"native\"\ndefault_mode = \"non-destructive\"\n\n[permissions]\nauto_promote = true\n\n[agents.manager]\nbase_url = \"{url}\"\nprotocol = \"native\"\nmodel = \"test:model\"\ntemperature = 0.3\ncontext_limit = 16384\n\n[agents.coder]\nbase_url = \"{url}\"\nprotocol = \"native\"\nmodel = \"test:model\"\ntemperature = 0.2\ncontext_limit = 32768\n",
+            url = mock.base_url
+        ),
+    )
+    .unwrap();
+    assert!(run(&home, &proj, &["init"]).status.success());
+
+    // Drive the REPL: start a Manager run, answer the approval prompt from
+    // stdin (`y`), then quit. Without the fix this hangs forever.
+    let out = std::process::Command::new(bin())
+        .args(["--repl"])
+        .current_dir(&proj)
+        .env("HARNESS_HOME", &home)
+        .env_remove("HARNESS_LOG")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .and_then(|mut child| {
+            use std::io::Write;
+            let mut stdin = child.stdin.take().unwrap();
+            let script = "Say hello via the shell\ny\n/quit\n";
+            stdin.write_all(script.as_bytes()).unwrap();
+            drop(stdin);
+            // Wait with a hard timeout using a helper thread.
+            let (tx, rx) = std::sync::mpsc::channel();
+            let handle = std::thread::spawn(move || {
+                let _ = tx.send(child.wait_with_output());
+            });
+            match rx.recv_timeout(std::time::Duration::from_secs(45)) {
+                Ok(res) => {
+                    let out = res.expect("wait harness");
+                    let _ = handle.join();
+                    Ok(out)
+                }
+                Err(_) => Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "harness REPL did not answer the approval prompt (deadlock)",
+                )),
+            }
+        })
+        .expect("REPL should not deadlock on an approval prompt");
+    assert!(out.status.success(), "stderr: {}\nstdout: {}", stderr(&out), stdout(&out));
+    let s = stdout(&out);
+    // The prompt names the tool/class and target.
+    assert!(s.contains("approve coder bash"), "expected an approval prompt: {s}");
+    assert!(s.contains("(shell)"), "expected the Ask-class row: {s}");
+    // The prompt's answer came from the scripted stdin `y` (before the fix the
+    // held stdin lock made the prompt either deadlock or auto-deny).
+    assert!(s.contains("→ y"), "expected the approval to be answered `y`: {s}");
+    // The command actually ran in the workspace (tool result shows the output).
+    assert!(s.contains("hi-from-coder"), "expected executed output: {s}");
+    // The model call happened after the approval (the tool result was sent).
+    let reqs = mock.requests();
+    assert!(
+        reqs.iter().any(|r| {
+            r.get("body")
+                .and_then(|b| b.as_str())
+                .map(|b| b.contains(r#""role":"tool""#))
+                .unwrap_or(false)
+        }),
+        "expected the executed tool result to be sent back to the model"
+    );
+    fs::remove_dir_all(&home).ok();
+    fs::remove_dir_all(&proj).ok();
+}
