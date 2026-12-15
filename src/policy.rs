@@ -447,6 +447,17 @@ pub struct PolicyContext {
     pub has_task_workspace: bool,
 }
 
+/// The normalized target key used for `A` approvals (wraps a `String` so the
+/// type is visible in signatures).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TargetKey(pub String);
+
+impl TargetKey {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 /// The decision for one call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Decision {

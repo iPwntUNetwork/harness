@@ -1,8 +1,8 @@
 # Agentic Coding Harness — Build Plan
 
-> **Status:** Living plan — Phase 0 complete (all decisions confirmed 2026-12-15); **Phases 1–5 implemented** (Rust foundation, config, sessions; Ollama native + OpenAI clients; session resume context, task workspaces, promotion, clean, project locks; role policies and instruction loading; permission policy gate and MCP client).
+> **Status:** Living plan — Phase 0 complete (all decisions confirmed 2026-12-15); **Phases 1–6 implemented** (Rust foundation, config, sessions; Ollama native + OpenAI clients; session resume context, task workspaces, promotion, clean, project locks; role policies and instruction loading; permission policy gate and MCP client; orchestrator with Planner, Manager → Coder delegation, verification evidence and promotion).
 > **Last updated:** 2026-12-15
-> **Current phase:** Phase 5 done → next is Phase 6 (Coder, Manager, and verification). Detailed evidence and rationale: `Plans/phase-0-decisions.md`; raw endpoint probes: `probes/results/`; phase summaries in §10.
+> **Current phase:** Phase 6 done → next is Phase 7 (terminal UX and modes). Detailed evidence and rationale: `Plans/phase-0-decisions.md`; raw endpoint probes: `probes/results/`; phase summaries in §10.
 > **Purpose:** Evolve this plan as decisions are made. Items labelled **Proposed** are recommendations, not confirmed requirements.
 
 ## 1. Project goal
@@ -285,11 +285,14 @@ One active Coder per session at a time (confirmed V1 simplification).
 - ✅ CLI: `harness mcp list [--discover]`.
 - ✅ Tests: 13 policy unit tests (classification rows, modes, `A` scoping/persistence, MCP classification, hard denies) + 7 MCP unit tests (config parsing/redaction, stdio handshake/list/call, timeout, cancellation, wire names) + 1 CLI test → **198 total** (146 lib, 2 main, 28 CLI, 22 mock).
 
-### Phase 6 — Coder, Manager, and verification
+### Phase 6 — Coder, Manager, verification — DONE
 
-- Implement scoped Coder tasks in isolated workspaces.
-- Add Manager delegation, evidence-based verification (`verify_diff`, `run_check`, `list_checks`), and focused repair requests.
-- Test that Manager cannot edit and that Coder cannot spawn or escape the workspace.
+- ✅ `src/checks.rs` — project-local `harness.toml` `[[checks]]` loading (`load_project_checks`, duplicate names rejected); `run_check` (argv only, timeout, whole process-group kill, cancellation via `CancelFlag`, stdout/stderr tails capped at 4000 chars); `verify_diff(info, baseline, max_lines)` → files added/modified/deleted, `+n/-m` per file, binary detection, unified diff (git `diff HEAD` for worktrees, synthetic for non-git/new files) capped at N lines.
+- ✅ `src/tools.rs` — built-in tool executor: `read` (bytes-capped, dir listing, binary notice), `grep` (std-only regex engine: `. ^ $ * + ? | () [] {n,m}` + `\d \w \s`, capped matches), `glob` (`*`, `**`, `?`, `{a,b}`), `write`, `edit` (exact, unique match), `write_plan` (`Plans/` only), `bash` (`sh -c` in the active root, model-specified timeout capped 900 s, cancellation, output tails), `run_check`, `list_checks`, `verify_diff`. Every call goes through `Policy::check` first; `NeedsApproval`/`Denied`/`Error` outcomes are explicit. Path escapes refused (`safe_join`).
+- ✅ `src/agent.rs` — shared agent-loop primitives: `Ui` trait (structured events + approval prompts), `call_model` (streaming with retries before output, cancellation, thinking/ツール events), `effective_tool_defs` (role hard set ∩ configured allowlist + permitted MCP tools), `execute_tool_call` (policy gate with interactive `y/n/a` loop, built-in or MCP execution, event logging, delegate hook).
+- ✅ `src/orchestrator.rs` — `Orchestrator`: role loops with assembled instructions; **Planner** run (`Plans/`-only writes, written files reported); **Manager → Coder** delegation (`delegate_coder` brief + acceptance criteria verbatim into the Coder prompt; task workspace created/reused); evidence collection after each Coder attempt (diff summary + all configured checks, recorded as `check_start`/`check_result`/`coder_done` events); **repair cap** enforced (`1 + max_repair_cycles` delegations; further attempts return a cap error and the Manager reports `blocked`); **promotion** (`promote_after_solve`): Auto + `auto_promote` applies conflict-free changes, Ask first/Non-destructive prompt per file, conflicts never clobbered; backups via `workspace::promote`; status inference `complete|partial|blocked|awaiting-input` persisted in session meta.
+- ✅ CLI: `harness run <planner|manager|coder> <message...> [--session N] [--task NAME] [--yes] [--json]` — text activity view or JSON event lines; project lock held for the run; auto-approve with `--yes`; JSON mode never blocks on stdin.
+- ✅ Tests: `tests/orchestrator.rs` 5 end-to-end tests against the mock server (Manager delegates → Coder writes in workspace → check passes → promoted; repair cap stops the loop at 2 delegations and status `blocked`; Coder escape/spawn/`write_plan`/absolute-path writes all denied with no files escaping; Planner writes only `Plans/…` and its request offers only read/grep/glob/write_plan; status inference + evidence rules) + unit tests in `checks.rs` (5), `tools.rs` (6: read/grep/glob, write/edit, bash gate/cancel/timeout, run_check, glob, regex), `agent.rs` (3). **Total: 216 tests** (159 lib, 2 main, 28 CLI, 22 mock, 5 orchestrator).
 
 ### Phase 7 — terminal UX and modes
 
@@ -318,4 +321,4 @@ One active Coder per session at a time (confirmed V1 simplification).
 
 ## 12. Current next step
 
-Phases 0–5 are complete. Start **Phase 6 — Coder, Manager, and verification**: scoped Coder tasks in isolated workspaces; Manager delegation, evidence-based verification (`verify_diff`, `run_check`, `list_checks`) and focused repair requests; test that Manager cannot edit and that Coder cannot spawn or escape the workspace.
+Phases 0–6 are complete. Start **Phase 7 — terminal UX and modes**: interactive session loop with the activity/approval/diff views, slash commands (`/goal`, `/grind <duration>`, `/session`, `/plan`, `/status`, `/cancel`, `/help`, `/sessions`), the monotonic `/grind` deadline, and `--json` event stream; test deadline/cancellation and session resume.

@@ -21,7 +21,9 @@ use harness::error::{HarnessError, Result};
 use harness::json::Json;
 use harness::locks;
 use harness::log::Logger;
+use harness::agent::{ApprovalPrompt, Ui};
 use harness::mcp;
+use harness::orchestrator::{Orchestrator, RunOptions};
 use harness::paths::{self, HarnessPaths};
 use harness::redact::Redactor;
 use harness::roles::{self, RolePolicy};
@@ -108,6 +110,7 @@ fn run() -> Result<()> {
         "session" => cmd_session(&mut rt, &args[1..]),
         "chat" => cmd_chat(&mut rt, &args[1..]),
         "roles" => cmd_roles(&mut rt, &args[1..]),
+        "run" => cmd_run(&mut rt, &args[1..]),
         "mcp" => cmd_mcp(&mut rt, &args[1..]),
         "workspace" => cmd_workspace(&mut rt, &args[1..]),
         "clean" => cmd_clean(&mut rt, &args[1..]),
@@ -142,6 +145,8 @@ USAGE:
     harness roles [show <role>] [--project DIR]
                                     Show role capabilities and loaded instructions
     harness mcp list [--discover]    List configured MCP servers (and their tools)
+    harness run <planner|manager|coder> <message...> [--session N] [--task NAME]
+                [--yes] [--json]    Run a role through the orchestrator (Phase 6)
     harness chat <role> <message>   Send a prompt to an agent's model (streamed)
                                     --system TEXT   prepend a system message
                                     --no-stream     use the non-streaming call
@@ -721,6 +726,369 @@ fn cmd_mcp(rt: &mut Runtime, args: &[String]) -> Result<()> {
             "unknown 'mcp {other}' (try: harness mcp list [--discover])"
         ))),
     }
+}
+
+
+// ---------------------------------------------------------------------------
+// run (Phase 6: orchestrator — Planner, Manager → Coder, verification)
+// ---------------------------------------------------------------------------
+
+/// Plain-text or JSON event-line UI for `harness run`.
+struct CliUi {
+    json: bool,
+    auto_yes: bool,
+    role: harness::types::Role,
+}
+
+impl Ui for CliUi {
+    fn event(&mut self, kind: &str, fields: Json) {
+        if self.json {
+            let mut obj = fields.clone();
+            if !matches!(obj, Json::Obj(_)) {
+                obj = Json::obj(vec![("value", obj)]);
+            }
+            obj.set("event", Json::str(kind));
+            println!("{}", obj.to_string_compact());
+            return;
+        }
+        match kind {
+            "assistant_thinking" => eprint!("[thinking…]"),
+            "tool_call" => {
+                let role = fields.get("role").and_then(|v| v.as_str()).unwrap_or("");
+                let tool = fields.get("tool").and_then(|v| v.as_str()).unwrap_or("");
+                let args = fields.get("args").and_then(|v| v.as_str()).unwrap_or("");
+                println!(
+                    "[tool] {role}: {tool} {}",
+                    harness::agent::truncate_for_event(args)
+                );
+            }
+            "tool_result" => {
+                let tool = fields.get("tool").and_then(|v| v.as_str()).unwrap_or("");
+                let ok = fields.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+                let summary = fields.get("summary").and_then(|v| v.as_str()).unwrap_or("");
+                let denied = fields.get("denied").and_then(|v| v.as_bool()).unwrap_or(false);
+                println!(
+                    "  {} {tool}: {}",
+                    if denied { "denied" } else if ok { "ok" } else { "failed" },
+                    harness::agent::truncate_for_event(summary)
+                );
+            }
+            "delegation" => {
+                let n = fields.get("n").and_then(|v| v.as_u64()).unwrap_or(0);
+                let task = fields.get("task").and_then(|v| v.as_str()).unwrap_or("");
+                println!("[delegate #{n}] task '{task}'");
+            }
+            "check_start" => {
+                let name = fields.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                println!("[check] running {name}…");
+            }
+            "check_result" => {
+                let name = fields.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                let code = fields.get("exit_code").and_then(|v| v.as_i64()).unwrap_or(-1);
+                let ok = fields.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+                println!(
+                    "[check] {name}: {}",
+                    if ok { "ok".to_string() } else { format!("exit {code}") }
+                );
+            }
+            "promotion_plan" => {
+                let changes = fields
+                    .get("changes")
+                    .and_then(|v| v.as_arr())
+                    .map(|a| a.len())
+                    .unwrap_or(0);
+                let conflicts = fields
+                    .get("conflicts")
+                    .and_then(|v| v.as_arr())
+                    .map(|a| a.len())
+                    .unwrap_or(0);
+                println!("[promotion] {changes} change(s), {conflicts} conflict(s)");
+            }
+            "promotion" => {
+                let applied = fields
+                    .get("applied")
+                    .and_then(|v| v.as_arr())
+                    .map(|a| a.len())
+                    .unwrap_or(0);
+                println!("[promotion] applied {applied} file(s)");
+            }
+            "repair_cap_reached" => println!("[repair] cap reached — reporting blocked"),
+            "workspace_created" => {
+                let wd = fields.get("work_dir").and_then(|v| v.as_str()).unwrap_or("");
+                println!("[workspace] {wd}");
+            }
+            _ => {}
+        }
+    }
+
+    fn delta(&mut self, role: harness::types::Role, text: &str) {
+        if !self.json {
+            if self.role != role {
+                // Role switched (e.g. Manager → Coder); start a new line.
+                self.role = role;
+                println!();
+            }
+            print!("{}", text);
+            use std::io::Write as _;
+            let _ = std::io::stdout().flush();
+        }
+    }
+
+    fn approve(&mut self, prompt: &ApprovalPrompt) -> harness::policy::Answer {
+        if self.json {
+            // JSON mode never blocks on stdin: treat as no unless auto-yes.
+            let answer = if self.auto_yes {
+                harness::policy::Answer::Yes
+            } else {
+                harness::policy::Answer::No
+            };
+            println!(
+                "{}",
+                Json::obj(vec![
+                    ("event", Json::str("approval_prompt")),
+                    ("role", Json::str(prompt.role.key())),
+                    ("tool", Json::str(&prompt.tool)),
+                    ("target", Json::str(&prompt.target)),
+                    ("class", Json::str(prompt.class)),
+                    ("can_always", Json::bool(prompt.can_always)),
+                    (
+                        "answer",
+                        Json::str(match answer {
+                            harness::policy::Answer::Yes | harness::policy::Answer::YesOnce => "y",
+                            harness::policy::Answer::No => "n",
+                            harness::policy::Answer::Always => "a",
+                        })
+                    ),
+                ])
+                .to_string_compact()
+            );
+            return answer;
+        }
+        if self.auto_yes {
+            return harness::policy::Answer::Yes;
+        }
+        let opts = if prompt.can_always { "[y/N/a]" } else { "[y/N]" };
+        let q = format!(
+            "approve {} {} '{}' ({}) {}? ",
+            prompt.role.key(),
+            prompt.tool,
+            harness::agent::truncate_for_event(&prompt.target),
+            prompt.class,
+            opts
+        );
+        loop {
+            print!("{q}");
+            let _ = std::io::stdout().flush();
+            let mut line = String::new();
+            match std::io::stdin().read_line(&mut line) {
+                Ok(0) => return harness::policy::Answer::No, // EOF → deny
+                Ok(_) => {}
+                Err(_) => return harness::policy::Answer::No,
+            }
+            let t = line.trim().to_ascii_lowercase();
+            if t.is_empty() || t == "n" || t == "no" {
+                return harness::policy::Answer::No;
+            }
+            if t == "y" || t == "yes" {
+                return harness::policy::Answer::Yes;
+            }
+            if t == "a" || t == "always" {
+                if prompt.can_always {
+                    return harness::policy::Answer::Always;
+                }
+                eprintln!("'always' is not offered for {} actions", prompt.class);
+                continue;
+            }
+            eprintln!("please answer y, n{}", if prompt.can_always { " or a" } else { "" });
+        }
+    }
+}
+
+fn cmd_run(rt: &mut Runtime, args: &[String]) -> Result<()> {
+    let mut role: Option<Role> = None;
+    let mut session_id: Option<u32> = None;
+    let mut task: Option<String> = None;
+    let mut yes = false;
+    let mut json_out = false;
+    let mut parts: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--session" => {
+                let v = args.get(i + 1).ok_or_else(|| HarnessError::other("--session needs a number"))?;
+                session_id = Some(v.parse().map_err(|_| HarnessError::other("session id must be a number"))?);
+                i += 2;
+            }
+            "--task" => {
+                let v = args.get(i + 1).ok_or_else(|| HarnessError::other("--task needs a name"))?;
+                task = Some(v.clone());
+                i += 2;
+            }
+            "--yes" => {
+                yes = true;
+                i += 1;
+            }
+            "--json" => {
+                json_out = true;
+                i += 1;
+            }
+            other if other.starts_with("--") => {
+                return Err(HarnessError::other(format!("unknown option '{other}' for run")));
+            }
+            word => {
+                if role.is_none() {
+                    role = Some(word.parse()?);
+                } else {
+                    parts.push(word.to_string());
+                }
+                i += 1;
+            }
+        }
+    }
+    let role = role.ok_or_else(|| {
+        HarnessError::other("usage: harness run <planner|manager|coder> <message...> [--session N] [--task NAME] [--yes] [--json]")
+    })?;
+    if parts.is_empty() {
+        return Err(HarnessError::other("run needs a message"));
+    }
+    let message = parts.join(" ");
+
+    let cfg = Config::load(&rt.paths.config_file(), &rt.env)?;
+    register_config_secrets(&cfg, &mut rt.redactor);
+    let store = SessionStore::new(rt.paths.clone(), rt.redactor.clone());
+
+    let meta = match session_id {
+        Some(id) => store.load_meta(id)?,
+        None => {
+            let cwd = std::env::current_dir().map_err(|e| HarnessError::io("current_dir", e))?;
+            store.create(&cwd, cfg.general.default_mode)?
+        }
+    };
+    let project_root = std::path::PathBuf::from(&meta.project_root);
+    if !project_root.is_dir() {
+        return Err(HarnessError::other(format!(
+            "session {} project root no longer exists: {}",
+            meta.id, meta.project_root
+        )));
+    }
+    // `run` is one non-interactive process: acquire the project lock for the
+    // duration so a concurrent session sees it held, and release on exit.
+    acquire_project_lock(rt, &project_root, meta.id, yes)?;
+
+    let options = RunOptions {
+        auto_yes: yes,
+        task: task.unwrap_or_else(|| "task".into()),
+        ..RunOptions::default()
+    };
+    let mut orch = Orchestrator::new(
+        rt.paths.clone(),
+        cfg,
+        store.clone(),
+        meta.id,
+        project_root.clone(),
+        meta.mode,
+        rt.redactor.clone(),
+        options,
+    )?;
+    orch.load_approvals()?;
+    let mut ui = CliUi {
+        json: json_out,
+        auto_yes: yes,
+        role,
+    };
+
+    let result: Result<()> = (|| {
+        match role {
+            Role::Planner => {
+                let out = orch.run_planner(&message, &mut ui)?;
+                if !json_out {
+                    println!("\n\n[planner done]");
+                    if out.written.is_empty() {
+                        println!("no plan files were written under Plans/");
+                    } else {
+                        println!("plan files written: {}", out.written.join(", "));
+                    }
+                } else {
+                    println!(
+                        "{}",
+                        Json::obj(vec![
+                            ("event", Json::str("planner_done")),
+                            (
+                                "written",
+                                Json::Arr(out.written.iter().map(Json::str).collect())
+                            ),
+                        ])
+                        .to_string_compact()
+                    );
+                }
+            }
+            Role::Coder => {
+                let out = orch.run_coder_task(&message, &mut ui)?;
+                // Collect the evidence, then promote according to the mode.
+                let (applied, conflicts) = orch.promote_after_solve(&mut ui)?;
+                if !json_out {
+                    println!();
+                    println!("\n[coder done] status={} task={}", out.status, out.task);
+                    if !applied.is_empty() {
+                        println!("promoted: {}", applied.join(", "));
+                    }
+                } else {
+                    println!(
+                        "{}",
+                        Json::obj(vec![
+                            ("event", Json::str("run_done")),
+                            ("role", Json::str("coder")),
+                            ("status", Json::str(&out.status)),
+                            ("task", Json::str(&out.task)),
+                            ("applied", Json::Arr(applied.iter().map(Json::str).collect())),
+                            ("conflicts", Json::Arr(conflicts.iter().map(Json::str).collect())),
+                        ])
+                        .to_string_compact()
+                    );
+                }
+            }
+            Role::Manager => {
+                let out = orch.solve(&message, &mut ui)?;
+                let (applied, conflicts) = orch.promote_after_solve(&mut ui)?;
+                if !json_out {
+                    println!();
+                    println!(
+                        "\n[manager done] status={} delegations={} task={}",
+                        out.status, out.delegations, out.task
+                    );
+                    if !applied.is_empty() {
+                        println!("promoted: {}", applied.join(", "));
+                    }
+                    if !conflicts.is_empty() {
+                        println!("conflicts (not overwritten): {}", conflicts.join(", "));
+                    }
+                } else {
+                    println!(
+                        "{}",
+                        Json::obj(vec![
+                            ("event", Json::str("run_done")),
+                            ("role", Json::str("manager")),
+                            ("status", Json::str(&out.status)),
+                            ("task", Json::str(&out.task)),
+                            ("delegations", Json::uint(out.delegations)),
+                            ("applied", Json::Arr(applied.iter().map(Json::str).collect())),
+                            ("conflicts", Json::Arr(conflicts.iter().map(Json::str).collect())),
+                        ])
+                        .to_string_compact()
+                    );
+                }
+                println!();
+                if !json_out {
+                    println!("{}", out.message.trim());
+                }
+            }
+        }
+        Ok(())
+    })();
+
+    // Release the project lock even on failure.
+    let _ = locks::release(&rt.paths, &project_root, meta.id);
+    result
 }
 
 // ---------------------------------------------------------------------------
