@@ -1,6 +1,6 @@
 [package]
 name = "harness"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 # Conservative minimum so Debian 12's rustc (1.63) and Debian 13's can build it.
 rust-version = "1.63"

@@ -25,9 +25,9 @@ Terminal-first agentic coding harness for remote Ollama endpoints (Planner / Man
 
 ```sh
 # Download + verify checksum + install to ~/.local/bin (needs curl):
-HARNESS_RELEASE=v0.1.0 scripts/install.sh
+HARNESS_RELEASE=v0.1.1 scripts/install.sh
 # or from a tarball you already have:
-scripts/install.sh --from-tarball dist/harness-v0.1.0-x86_64-unknown-linux-gnu.tar.gz
+scripts/install.sh --from-tarball dist/harness-v0.1.1-x86_64-unknown-linux-gnu.tar.gz
 # or from a local build:
 scripts/install.sh --binary target/release/harness
 ```

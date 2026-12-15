@@ -45,7 +45,7 @@ fn version_flag() {
     let proj = project_dir("version");
     let out = run(&home, &proj, &["version"]);
     assert!(out.status.success());
-    assert!(stdout(&out).contains("harness 0.1.0"));
+    assert!(stdout(&out).contains("harness 0.1.1"));
     fs::remove_dir_all(&home).ok();
     fs::remove_dir_all(&proj).ok();
 }

@@ -22,9 +22,9 @@ Terminal-first agentic coding harness in Rust (Planner / Manager / Coder) for re
 
 ```sh
 # From a GitHub Release (downloads the tarball + .sha256, verifies, installs to ~/.local/bin):
-HARNESS_RELEASE=v0.1.0 scripts/install.sh
+HARNESS_RELEASE=v0.1.1 scripts/install.sh
 # From a tarball you built locally:
-scripts/install.sh --from-tarball dist/harness-v0.1.0-x86_64-unknown-linux-gnu.tar.gz
+scripts/install.sh --from-tarball dist/harness-v0.1.1-x86_64-unknown-linux-gnu.tar.gz
 # From a local binary:
 scripts/install.sh --binary target/release/harness
 ```
