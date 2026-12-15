@@ -18,7 +18,6 @@ use crate::client::ToolCall;
 use crate::error::{HarnessError, Result};
 use crate::json::Json;
 use crate::policy::{Answer, Decision, Policy, ToolCallRequest};
-use crate::proc::run_with_timeout;
 use crate::types::Tool;
 use crate::workspace::{Baseline, WorkspaceInfo};
 use std::path::{Path, PathBuf};
@@ -612,49 +611,20 @@ fn do_bash(ctx: &ExecContext, args: &Json, cancel: Option<&CancelFlag>) -> Execu
         .and_then(|v| v.as_u64())
         .unwrap_or(BASH_DEFAULT_TIMEOUT_SECS)
         .clamp(1, BASH_MAX_TIMEOUT_SECS);
-    let started = std::time::Instant::now();
-    // Run in `sh -c` inside the active root; cancellation is cooperative at
-    // 50 ms granularity around the blocking call.
-    let (tx, rx) = std::sync::mpsc::channel();
-    {
-        let cmd = command.to_string();
-        let dir = root.clone();
-        std::thread::spawn(move || {
-            let r = run_with_timeout(
-                "sh",
-                &["-c", &cmd],
-                Some(&dir),
-                Duration::from_secs(timeout_secs),
-            );
-            let _ = tx.send(r);
-        });
-    }
-    let out = loop {
-        if let Some(c) = cancel {
-            if c.is_cancelled() {
-                let content = format!("(cancelled: {command})");
-                return ExecutionOutcome::Ok {
-                    detail: Json::obj(vec![
-                        ("command", Json::str(command)),
-                        ("cancelled", Json::bool(true)),
-                        ("duration_ms", Json::uint(started.elapsed().as_millis() as usize)),
-                    ]),
-                    content,
-                };
-            }
-        }
-        match rx.recv_timeout(Duration::from_millis(50)) {
-            Ok(Ok(o)) => break o,
-            Ok(Err(e)) => {
-                return ExecutionOutcome::Error {
-                    message: format!("cannot run command: {e}"),
-                }
-            }
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                return ExecutionOutcome::Error {
-                    message: "command runner thread ended unexpectedly".into(),
-                }
+    // `sh -c` inside the active root; the child gets its own process group and
+    // is killed as a group on timeout or when `cancel` turns true (`/cancel`,
+    // `/grind` deadline), so no subprocess survives the budget.
+    let out = match crate::proc::run_with_cancel(
+        "sh",
+        &["-c", command],
+        Some(&root),
+        Duration::from_secs(timeout_secs),
+        cancel,
+    ) {
+        Ok(o) => o,
+        Err(e) => {
+            return ExecutionOutcome::Error {
+                message: format!("cannot run command: {e}"),
             }
         }
     };
@@ -662,12 +632,14 @@ fn do_bash(ctx: &ExecContext, args: &Json, cancel: Option<&CancelFlag>) -> Execu
     let (se, c2) = checks::tail_chars(&out.stderr, BASH_TAIL_CHARS);
     let truncated = c1 || c2;
     let mut content = String::new();
-    content.push_str(&format!(
-        "$ {command}\n(exit {}{}{})\n",
-        out.exit_code,
-        if out.timed_out { ", timout after " } else { "" },
-        if out.timed_out { format!("{timeout_secs}s") } else { String::new() }
-    ));
+    let status = if out.timed_out {
+        format!("exit {}, timed out after {timeout_secs}s", out.exit_code)
+    } else if out.cancelled {
+        "cancelled".to_string()
+    } else {
+        format!("exit {}", out.exit_code)
+    };
+    content.push_str(&format!("$ {command}\n({status})\n"));
     if !so.is_empty() {
         content.push_str("--- stdout ---\n");
         content.push_str(&so);
@@ -690,6 +662,7 @@ fn do_bash(ctx: &ExecContext, args: &Json, cancel: Option<&CancelFlag>) -> Execu
             ("command", Json::str(command)),
             ("exit_code", Json::int(out.exit_code as i64)),
             ("timed_out", Json::bool(out.timed_out)),
+            ("cancelled", Json::bool(out.cancelled)),
             ("duration_ms", Json::uint(out.duration_ms as usize)),
             ("truncated", Json::bool(truncated)),
         ]),

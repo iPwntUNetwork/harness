@@ -13,7 +13,8 @@ Terminal-first agentic coding harness in Rust (Planner / Manager / Coder) for re
 | 4 — role policies and Planner | ✅ implemented: hard role capability matrix, instruction loading precedence, `harness roles` |
 | 5 — tool permissions and MCP | ✅ implemented: policy gate (classification table, modes, session-local `A`), MCP stdio client + `harness mcp list` |
 | 6 — Coder/Manager/verification | ✅ implemented: orchestrator (`harness run`), built-in tool executor, checks, repair cap, evidence, promotion |
-| 7+ — terminal UX/modes, packaging | planned (`Plans/agentic-coding-harness-build-plan.md`) |
+| 7 — terminal UX and modes | ✅ implemented: interactive REPL (`--repl`), `/goal`, `/grind <duration>` monotonic deadline, `/plan`, `/session`, `/status`, `/cancel`, `/mode`, `--json` events |
+| 8 — packaging and documentation | planned |
 
 No orchestration, tool execution, or interactive loop exists yet — `harness chat` is the model-client smoke path, and `harness workspace …` is the Phase 3 workspace CLI.
 
@@ -21,7 +22,7 @@ No orchestration, tool execution, or interactive loop exists yet — `harness ch
 
 ```sh
 cargo build --release      # -> target/release/harness
-cargo test                 # 216 tests, std-only (no external crates)
+cargo test                 # 231 tests, std-only (no external crates)
 ```
 
 The crate has **no external dependencies** — std only. Model calls are executed by spawning the system **`curl`** binary (headers pass through a `0600` temp config file, never argv, so API keys do not appear in the process list). Minimum supported Rust is 1.63 (Debian 12's `rustc`); built and tested with 1.99.
@@ -30,10 +31,11 @@ The mock-server integration tests (`tests/ollama_mock.rs`, `tests/cli.rs` chat t
 
 > Sandbox note: this repo's dev sandbox cannot reach `static.rust-lang.org` or `crates.io`. `scripts/bootstrap-rust.sh` installs a Rust 1.99 toolchain from the npm registry (`@toolchain-bin/*` packages of the official rust-installer artifacts). This is a development-sandbox workaround only; on a normal Debian machine use `rustup` or distro packages.
 
-## CLI (Phases 1–6)
+## CLI (Phases 1–7)
 
 ```text
-harness [--mode auto|ask|non-destructive] [--session N] [--goal TEXT] [--yes]
+harness [--mode auto|ask|non-destructive] [--session N] [--goal TEXT] [--repl] [--json]
+                                Open a session (interactive REPL on a TTY; with --repl for scripted input) [--yes]
 harness init                    Create ~/.harness (idempotent; files 0600, dirs 0700)
 harness config check            Validate config.toml; print summary (secrets redacted)
 harness session new             Create a numbered session for the current directory

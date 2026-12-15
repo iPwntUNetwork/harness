@@ -19,16 +19,18 @@ extern "C" {
 
 const SIGKILL: i32 = 9;
 
-/// Result of a finished (or timed-out) child process.
+/// Result of a finished (or timed-out / cancelled) child process.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProcOutput {
-    /// Exit code, or -1 when killed by a signal / timed out.
+    /// Exit code, or -1 when killed by a signal / timed out / cancelled.
     pub exit_code: i32,
     pub stdout: String,
     /// Raw stdout bytes (lossless; needed for hashing binary file content).
     pub stdout_bytes: Vec<u8>,
     pub stderr: String,
     pub timed_out: bool,
+    /// True when a cancellation flag killed the process group.
+    pub cancelled: bool,
     pub duration_ms: u64,
 }
 
@@ -45,6 +47,33 @@ pub fn run_with_timeout(
     args: &[&str],
     cwd: Option<&Path>,
     timeout: Duration,
+) -> std::io::Result<ProcOutput> {
+    run_with_deadline(program, args, cwd, timeout, None)
+}
+
+/// Like [`run_with_timeout`], but also polls `cancel` (a `/cancel` or `/grind`
+/// deadline): when it turns true the whole child process group is killed
+/// immediately and the **partial output** is returned with `cancelled = true`
+/// (and `timed_out = false`, `exit_code = -1`).
+///
+/// This is how `/grind` expiry terminates running check subprocesses and bash
+/// commands: one monotonic deadline, checked at 10 ms granularity.
+pub fn run_with_cancel(
+    program: &str,
+    args: &[&str],
+    cwd: Option<&Path>,
+    timeout: Duration,
+    cancel: Option<&crate::cancel::CancelFlag>,
+) -> std::io::Result<ProcOutput> {
+    run_with_deadline(program, args, cwd, timeout, cancel)
+}
+
+fn run_with_deadline(
+    program: &str,
+    args: &[&str],
+    cwd: Option<&Path>,
+    timeout: Duration,
+    cancel: Option<&crate::cancel::CancelFlag>,
 ) -> std::io::Result<ProcOutput> {
     let started = Instant::now();
     let mut cmd = Command::new(program);
@@ -86,8 +115,22 @@ pub fn run_with_timeout(
     });
 
     let mut timed_out = false;
+    let mut cancelled = false;
     let deadline = started + timeout;
     let status = loop {
+        // Cancellation (`/cancel`, `/grind` deadline): kill the whole group
+        // right away so no subprocess outlives the budget.
+        if let Some(c) = cancel {
+            if c.is_cancelled() {
+                unsafe {
+                    kill(-pgid, SIGKILL);
+                }
+                let _ = child.kill();
+                let _ = child.wait();
+                cancelled = true;
+                break None;
+            }
+        }
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
             Ok(None) => {
@@ -116,7 +159,7 @@ pub fn run_with_timeout(
     let out_bytes = out_thread.join().unwrap_or_default();
     let err_bytes = err_thread.join().unwrap_or_default();
     let exit_code = match status {
-        Some(s) if !timed_out => s.code().unwrap_or(-1),
+        Some(s) if !timed_out && !cancelled => s.code().unwrap_or(-1),
         _ => -1,
     };
     let stdout = String::from_utf8_lossy(&out_bytes).to_string();
@@ -126,6 +169,7 @@ pub fn run_with_timeout(
         stdout_bytes: out_bytes,
         stderr: String::from_utf8_lossy(&err_bytes).to_string(),
         timed_out,
+        cancelled,
         duration_ms: started.elapsed().as_millis() as u64,
     })
 }

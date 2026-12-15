@@ -138,7 +138,7 @@ pub fn call_model(
                     StreamEvent::Done(_) => true,
                 }
             };
-            client.chat_stream_events(req, &mut on_event)
+            client.chat_stream_events_cancel(req, &mut on_event, Some(cancel))
         };
         match outcome {
             Ok(resp) => {
@@ -149,6 +149,11 @@ pub fn call_model(
             }
             Err(ChatError::Cancelled) => return ModelOutcome::Cancelled,
             Err(e) => {
+                // A deadline/cancel that surfaced as a curl timeout or a
+                // dropped stream is a clean stop, not a model failure.
+                if cancel.is_cancelled() {
+                    return ModelOutcome::Cancelled;
+                }
                 if got_output || !e.is_retryable() || attempt >= policy.max_retries {
                     return ModelOutcome::Failed(e);
                 }
