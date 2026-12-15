@@ -1,0 +1,173 @@
+{
+  "models": [
+    {
+      "name": "neuraldaredevil-8b-abliterated:latest",
+      "model": "neuraldaredevil-8b-abliterated:latest",
+      "modified_at": "2026-12-14T00:00:00Z",
+      "size": 1000000000,
+      "digest": "0000000000000000000000000000000000000000000000000000000000000000",
+      "details": {
+        "format": "gguf",
+        "family": "llama",
+        "parameter_size": "7B",
+        "quantization_level": "Q4_K_M"
+      }
+    },
+    {
+      "name": "whiterabbitneo-v3-7b:latest",
+      "model": "whiterabbitneo-v3-7b:latest",
+      "modified_at": "2026-12-14T00:00:00Z",
+      "size": 1000000000,
+      "digest": "0000000000000000000000000000000000000000000000000000000000000000",
+      "details": {
+        "format": "gguf",
+        "family": "llama",
+        "parameter_size": "7B",
+        "quantization_level": "Q4_K_M"
+      }
+    },
+    {
+      "name": "hf.co/QuantFactory/NeuralDaredevil-8B-abliterated-GGUF:Q4_K_M",
+      "model": "hf.co/QuantFactory/NeuralDaredevil-8B-abliterated-GGUF:Q4_K_M",
+      "modified_at": "2026-12-14T00:00:00Z",
+      "size": 1000000000,
+      "digest": "0000000000000000000000000000000000000000000000000000000000000000",
+      "details": {
+        "format": "gguf",
+        "family": "llama",
+        "parameter_size": "7B",
+        "quantization_level": "Q4_K_M"
+      }
+    },
+    {
+      "name": "WhiteRabbitNeo/WhiteRabbitNeo-V3-7B:latest",
+      "model": "WhiteRabbitNeo/WhiteRabbitNeo-V3-7B:latest",
+      "modified_at": "2026-12-14T00:00:00Z",
+      "size": 1000000000,
+      "digest": "0000000000000000000000000000000000000000000000000000000000000000",
+      "details": {
+        "format": "gguf",
+        "family": "llama",
+        "parameter_size": "7B",
+        "quantization_level": "Q4_K_M"
+      }
+    },
+    {
+      "name": "krave-coder:latest",
+      "model": "krave-coder:latest",
+      "modified_at": "2026-12-14T00:00:00Z",
+      "size": 1000000000,
+      "digest": "0000000000000000000000000000000000000000000000000000000000000000",
+      "details": {
+        "format": "gguf",
+        "family": "llama",
+        "parameter_size": "7B",
+        "quantization_level": "Q4_K_M"
+      }
+    },
+    {
+      "name": "proteus-devstral:latest",
+      "model": "proteus-devstral:latest",
+      "modified_at": "2026-12-14T00:00:00Z",
+      "size": 1000000000,
+      "digest": "0000000000000000000000000000000000000000000000000000000000000000",
+      "details": {
+        "format": "gguf",
+        "family": "llama",
+        "parameter_size": "7B",
+        "quantization_level": "Q4_K_M"
+      }
+    },
+    {
+      "name": "huihui_ai/qwen3-abliterated:14b",
+      "model": "huihui_ai/qwen3-abliterated:14b",
+      "modified_at": "2026-12-14T00:00:00Z",
+      "size": 1000000000,
+      "digest": "0000000000000000000000000000000000000000000000000000000000000000",
+      "details": {
+        "format": "gguf",
+        "family": "llama",
+        "parameter_size": "7B",
+        "quantization_level": "Q4_K_M"
+      }
+    },
+    {
+      "name": "devstral:24b",
+      "model": "devstral:24b",
+      "modified_at": "2026-12-14T00:00:00Z",
+      "size": 1000000000,
+      "digest": "0000000000000000000000000000000000000000000000000000000000000000",
+      "details": {
+        "format": "gguf",
+        "family": "llama",
+        "parameter_size": "7B",
+        "quantization_level": "Q4_K_M"
+      }
+    },
+    {
+      "name": "qwen3:30b",
+      "model": "qwen3:30b",
+      "modified_at": "2026-12-14T00:00:00Z",
+      "size": 1000000000,
+      "digest": "0000000000000000000000000000000000000000000000000000000000000000",
+      "details": {
+        "format": "gguf",
+        "family": "llama",
+        "parameter_size": "7B",
+        "quantization_level": "Q4_K_M"
+      }
+    },
+    {
+      "name": "mistral:7b",
+      "model": "mistral:7b",
+      "modified_at": "2026-12-14T00:00:00Z",
+      "size": 1000000000,
+      "digest": "0000000000000000000000000000000000000000000000000000000000000000",
+      "details": {
+        "format": "gguf",
+        "family": "llama",
+        "parameter_size": "7B",
+        "quantization_level": "Q4_K_M"
+      }
+    },
+    {
+      "name": "llama2-uncensored:latest",
+      "model": "llama2-uncensored:latest",
+      "modified_at": "2026-12-14T00:00:00Z",
+      "size": 1000000000,
+      "digest": "0000000000000000000000000000000000000000000000000000000000000000",
+      "details": {
+        "format": "gguf",
+        "family": "llama",
+        "parameter_size": "7B",
+        "quantization_level": "Q4_K_M"
+      }
+    },
+    {
+      "name": "qwen3-coder:30b",
+      "model": "qwen3-coder:30b",
+      "modified_at": "2026-12-14T00:00:00Z",
+      "size": 1000000000,
+      "digest": "0000000000000000000000000000000000000000000000000000000000000000",
+      "details": {
+        "format": "gguf",
+        "family": "llama",
+        "parameter_size": "7B",
+        "quantization_level": "Q4_K_M"
+      }
+    },
+    {
+      "name": "dolphin-mistral:latest",
+      "model": "dolphin-mistral:latest",
+      "modified_at": "2026-12-14T00:00:00Z",
+      "size": 1000000000,
+      "digest": "0000000000000000000000000000000000000000000000000000000000000000",
+      "details": {
+        "format": "gguf",
+        "family": "llama",
+        "parameter_size": "7B",
+        "quantization_level": "Q4_K_M"
+      }
+    }
+  ]
+}

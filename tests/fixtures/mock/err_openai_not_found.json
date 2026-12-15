@@ -1,0 +1,8 @@
+{
+  "error": {
+    "message": "model 'definitely-not-a-model:1b' not found",
+    "type": "not_found_error",
+    "param": null,
+    "code": null
+  }
+}

@@ -8,23 +8,25 @@ Terminal-first agentic coding harness in Rust (Planner / Manager / Coder) for re
 |---|---|
 | 0 — product and safety contract | ✅ complete (`Plans/phase-0-decisions.md`, endpoint verified in `probes/`) |
 | 1 — Rust foundation and persistent config | ✅ implemented: config, env expansion, redaction, logging, `~/.harness` layout, numbered sessions |
-| 2 — Ollama clients | next |
+| 2 — Ollama clients | ✅ implemented: native `/api/chat` + OpenAI `/v1/chat/completions` clients, streaming, tool calls, thinking stripping, error mapping, timeouts, cancellation, retries, discovery, `harness chat` |
 | 3+ — workspace isolation, roles, permissions, MCP, modes, packaging | planned (`Plans/agentic-coding-harness-build-plan.md`) |
 
-No implementation of the model clients, orchestration, workspace isolation, or interactive loop exists yet.
+No orchestration, workspace isolation, tool execution, or interactive loop exists yet — `harness chat` is the Phase 2 model-client smoke path.
 
 ## Build
 
 ```sh
 cargo build --release      # -> target/release/harness
-cargo test                 # 73 tests, std-only (no external crates)
+cargo test                 # 130 tests, std-only (no external crates)
 ```
 
-The crate has **no external dependencies** — std only. Minimum supported Rust is 1.63 (Debian 12's `rustc`); built and tested with 1.99.
+The crate has **no external dependencies** — std only. Model calls are executed by spawning the system **`curl`** binary (headers pass through a `0600` temp config file, never argv, so API keys do not appear in the process list). Minimum supported Rust is 1.63 (Debian 12's `rustc`); built and tested with 1.99.
+
+The mock-server integration tests (`tests/ollama_mock.rs`, `tests/cli.rs` chat tests) need `python3` (stdlib only) and `curl`; they start `tests/mock_server.py`, which replays the response shapes recorded from the live endpoint into `tests/fixtures/mock/`.
 
 > Sandbox note: this repo's dev sandbox cannot reach `static.rust-lang.org` or `crates.io`. `scripts/bootstrap-rust.sh` installs a Rust 1.99 toolchain from the npm registry (`@toolchain-bin/*` packages of the official rust-installer artifacts). This is a development-sandbox workaround only; on a normal Debian machine use `rustup` or distro packages.
 
-## CLI (Phase 1)
+## CLI (Phases 1–2)
 
 ```text
 harness [--mode auto|ask|non-destructive] [--session N] [--goal TEXT]
@@ -33,6 +35,9 @@ harness config check            Validate config.toml; print summary (secrets red
 harness session new             Create a numbered session for the current directory
 harness session list            List saved sessions
 harness session show N          Show session metadata and recent events
+harness chat <role> <message> [--system TEXT] [--no-stream] [--json]
+                                [--demo-tool] [--max-retries N]
+                                Send a prompt to an agent's model (streamed by default)
 harness version
 ```
 
@@ -62,6 +67,30 @@ context_limit = 32768
 api_key = "${HARNESS_API_KEY}"
 ```
 
+## Model clients (Phase 2)
+
+Each agent (`planner` / `manager` / `coder`) talks to its own endpoint with its own `protocol`, `model`, `temperature`, `context_limit`, `max_output_tokens`, `request_timeout_seconds` and optional `api_key`. Both Ollama wire surfaces are implemented behind one protocol-neutral client (`src/client.rs`, transport in `src/http.rs`):
+
+| | native `/api/chat` | openai `/v1/chat/completions` |
+|---|---|---|
+| Streaming | NDJSON lines, terminal `done:true` | SSE `data: …` chunks, `data: [DONE]` (usage chunk handled) |
+| Tool-call arguments | JSON **object** | JSON **string** (normalized to an object; split fragments reassembled) |
+| Tool result message | `tool_name` | `tool_call_id` |
+| Private reasoning | `message.thinking` | `delta/message.reasoning` |
+| Context window | `options.num_ctx` honored | ignored (advisory warning at config load) |
+| Output cap | `options.num_predict` | `max_tokens` |
+
+- **Thinking is stripped.** Private reasoning text is never surfaced: responses carry only `thought: bool` and `thought_chars`; `harness chat` prints `[thinking…]` once and `note: private reasoning omitted (N chars)` at the end.
+- **Truncation warning.** `finish_reason`/`done_reason = "length"` prints a warning to stderr.
+- **Error mapping** (`ChatError`): `404` → `ModelNotFound` (fail fast); `400 "does not support tools"` → `ToolsUnsupported` (config error, fail fast); `401/403` → `Auth`; `429/5xx` → `Server` (retryable); connection/DNS/TLS/dropped stream → `Network` (retryable); timeout → `Timeout` (retryable); `Cancelled`; local transport problems → `Client` (not retryable).
+- **Retries.** `RetryPolicy` (default 2 retries, 1s → 2s → … capped at 15s) applies only to retryable errors. Streaming retries happen only before any output has been produced; `harness chat` accepts `--max-retries N`.
+- **Timeouts.** Per-request `--max-time` = agent `request_timeout_seconds` (default 600 s, `[general].request_timeout_seconds` is the fallback); connect timeout ≤ 15 s.
+- **Cancellation.** The streaming callback returning `false` kills the `curl` child (dropping the connection cancels generation server-side) and returns `ChatError::Cancelled`.
+- **Discovery.** Native `/api/tags` + `/api/show` (`capabilities`: `completion`, `tools`, `thinking`); OpenAI `/v1/models`.
+- **Secrets.** `api_key` goes in an `Authorization: Bearer` header (never the URL/body), passed via a `0600` temp curl config file removed after the call; outputs are redacted.
+
+Live verification: `probes/phase2_smoke.py` runs the compiled binary against the real endpoint from a GitHub Actions runner (`.github/workflows/phase2-smoke.yml`); results are committed under `probes/results/`.
+
 ## Security properties (Phase 1)
 
 - `.env` must be owner-only; group/other bits are rejected with a `chmod 600` hint.
@@ -76,5 +105,6 @@ Plans/        living build plan + verified Phase 0 decisions
 probes/       endpoint probe scripts + committed results (run via GitHub Actions)
 scripts/      sandbox dev helpers (Rust bootstrap)
 src/          harness library + binary
-tests/        CLI integration tests
+tests/        CLI integration tests, model-client mock-server tests (mock_server.py),
+              fixtures/mock/ (response shapes replayed from probes/results/)
 ```

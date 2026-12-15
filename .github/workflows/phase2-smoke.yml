@@ -1,0 +1,50 @@
+name: phase2-smoke
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'probes/trigger_smoke.txt'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: phase2-smoke
+  cancel-in-progress: false
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - name: Build release binary
+        run: cargo build --release --offline
+
+      # The binary is std-only but model calls shell out to curl.
+      - name: Run Phase 2 live smoke test
+        env:
+          PROBE_URL: https://ruths-mac-studio-1.tailbc8eba.ts.net
+          HARNESS_BIN: target/release/harness
+        run: python3 probes/phase2_smoke.py
+
+      - name: Commit smoke results
+        if: always()
+        run: |
+          git config user.name "probe-bot"
+          git config user.email "probe-bot@users.noreply.github.com"
+          git add probes/results/phase2_smoke.txt || true
+          if git diff --cached --quiet; then
+            echo "no result changes"
+          else
+            git commit -m "Update Phase 2 live smoke results"
+            git pull --rebase origin "${GITHUB_REF_NAME}" || true
+            git push origin "HEAD:${GITHUB_REF_NAME}"
+          fi

@@ -345,10 +345,12 @@ impl Config {
                     ))
                 })?;
                 let table = expect_table(role_value, &format!("agents.{role_key}"))?;
+                let default_timeout = cfg.general.request_timeout_seconds;
                 let agent = cfg.agent_mut(role);
                 // Role defaults for temperature etc. already set.
                 let mut saw_protocol = false;
                 let mut saw_enabled = false;
+                let mut saw_timeout = false;
                 for (k, v) in table {
                     let path = format!("agents.{role_key}.{k}");
                     match k.as_str() {
@@ -367,6 +369,7 @@ impl Config {
                         }
                         "request_timeout_seconds" => {
                             agent.request_timeout_seconds = expect_u64(v, &path)?;
+                            saw_timeout = true;
                         }
                         "api_key" => {
                             let s = expect_str(v, &path)?;
@@ -402,6 +405,9 @@ impl Config {
                 }
                 if !saw_protocol {
                     agent.protocol = default_protocol;
+                }
+                if !saw_timeout {
+                    agent.request_timeout_seconds = default_timeout;
                 }
                 if !saw_enabled {
                     // Explicitly partial config is disabled, with a warning so

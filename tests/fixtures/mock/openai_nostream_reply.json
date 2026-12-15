@@ -1,0 +1,25 @@
+{
+  "id": "chatcmpl-929",
+  "object": "chat.completion",
+  "created": 1797308498,
+  "model": "mistral:7b",
+  "system_fingerprint": "fp_ollama",
+  "usage": {
+    "prompt_tokens": 13,
+    "prompt_tokens_details": {
+      "cached_tokens": 0
+    },
+    "completion_tokens": 8,
+    "total_tokens": 21
+  },
+  "choices": [
+    {
+      "index": 0,
+      "finish_reason": "length",
+      "message": {
+        "role": "assistant",
+        "content": " Pong! (This is a reference"
+      }
+    }
+  ]
+}
