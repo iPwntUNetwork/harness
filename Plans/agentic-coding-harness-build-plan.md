@@ -1,8 +1,8 @@
 # Agentic Coding Harness — Build Plan
 
-> **Status:** Living plan — **Phase 0 complete**: all product and safety decisions confirmed (2026-12-15). Implementation ready to start at Phase 1 on user's go.
+> **Status:** Living plan — Phase 0 complete (all decisions confirmed 2026-12-15); **Phase 1 implemented** (Rust foundation, config, sessions).
 > **Last updated:** 2026-12-15
-> **Current phase:** Phase 0 done → next is Phase 1 (Rust foundation and persistent config). Detailed evidence and rationale: `Plans/phase-0-decisions.md`; raw endpoint probes: `probes/results/`.
+> **Current phase:** Phase 1 done → next is Phase 2 (Ollama clients). Detailed evidence and rationale: `Plans/phase-0-decisions.md`; raw endpoint probes: `probes/results/`; Phase 1 summary in §10.
 > **Purpose:** Evolve this plan as decisions are made. Items labelled **Proposed** are recommendations, not confirmed requirements.
 
 ## 1. Project goal
@@ -226,11 +226,14 @@ One active Coder per session at a time (confirmed V1 simplification).
 - Write a role/tool capability matrix and destructive-action table. ✅ (§6)
 - Define session lifecycle, endpoint protocol selection (✅ verified, §2), and acceptance tests. ✅
 
-### Phase 1 — Rust foundation and persistent config
+### Phase 1 — Rust foundation and persistent config — DONE
 
-- Create the Rust application, command structure, configuration loading (TOML + `${VAR}` expansion + `.env`), redaction, structured logging, and tests.
-- Establish the `~/.harness` directory layout and safe file permissions.
-- Build and test on Debian 12 and 13.
+- ✅ Cargo project (`harness` lib + bin, std-only, MSRV 1.63), CLI skeleton (`init`, `config check`, `session new|list|show`, `--mode/--session/--goal`, `version`).
+- ✅ TOML parser (subset, line-numbered errors) + `${VAR}`/`${VAR:-default}` expansion + `.env` loader (0600 enforced) + redactor (`[REDACTED]`, `Bearer` scrubbing) + JSON logging (redacted, JSONL).
+- ✅ `~/.harness` layout with 0700 dirs / 0600 files, seeded `config.toml`, `.env`, profiles (`AGENTS.md`, `PLANNER.md`, `MANAGER.md`, `CODER.md`).
+- ✅ Numbered sessions (`sessions/<n>/{meta.json,events.jsonl,approvals.json}`), session-local overrides/approvals, resume refusal from a different project root.
+- ✅ 73 tests (unit + CLI integration). Built/tested on Debian 12 in the dev sandbox with Rust 1.99 (toolchain bootstrapped via `scripts/bootstrap-rust.sh`); Debian 13 build verification still to do in Phase 8.
+- Note: no external crates are used (dev sandbox cannot reach crates.io); Phase 2 HTTP will shell out to `curl` or use a minimal std TCP/TLS approach — decided at Phase 2 start.
 
 ### Phase 2 — Ollama clients
 
@@ -288,4 +291,4 @@ One active Coder per session at a time (confirmed V1 simplification).
 
 ## 12. Current next step
 
-Phase 0 is complete — all decisions confirmed (see §2–§7). Start **Phase 1** (Rust foundation and persistent config): Cargo project + CLI skeleton, `~/.harness` layout and permissions, TOML config loading with `${VAR}` expansion and `.env`, redaction, structured logging, and tests. Begin when the user gives the go-ahead.
+Phase 0 and Phase 1 are complete. Start **Phase 2 — Ollama clients**: native `/api/chat` and OpenAI `/v1/chat/completions` adapters with streaming, tool calls, thinking-field stripping, `num_ctx`, error mapping, timeouts and cancellation (contract in `Plans/phase-0-decisions.md` §A; recorded response shapes in `probes/results/` for mocks).
