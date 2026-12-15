@@ -82,6 +82,10 @@ pub struct SessionMeta {
     pub baseline: Option<Json>,
     /// Free-form note (e.g. goal description).
     pub note: Option<String>,
+    /// Directory the session was last opened from (resume context).
+    pub last_cwd: Option<String>,
+    /// Unix seconds of the last open/resume (resume context).
+    pub last_opened_at: Option<u64>,
 }
 
 impl SessionMeta {
@@ -99,6 +103,8 @@ impl SessionMeta {
             workspaces: Vec::new(),
             baseline: None,
             note: None,
+            last_cwd: None,
+            last_opened_at: None,
         }
     }
 
@@ -137,6 +143,20 @@ impl SessionMeta {
                 "note",
                 match &self.note {
                     Some(n) => Json::str(n),
+                    None => Json::Null,
+                },
+            ),
+            (
+                "last_cwd",
+                match &self.last_cwd {
+                    Some(c) => Json::str(c),
+                    None => Json::Null,
+                },
+            ),
+            (
+                "last_opened_at",
+                match self.last_opened_at {
+                    Some(t) => Json::uint(t as usize),
                     None => Json::Null,
                 },
             ),
@@ -204,6 +224,11 @@ impl SessionMeta {
             .get("note")
             .and_then(|x| x.as_str())
             .map(|s| s.to_string());
+        let last_cwd = v
+            .get("last_cwd")
+            .and_then(|x| x.as_str())
+            .map(|s| s.to_string());
+        let last_opened_at = v.get("last_opened_at").and_then(|x| x.as_u64());
         Ok(SessionMeta {
             id,
             project_root,
@@ -216,6 +241,8 @@ impl SessionMeta {
             workspaces,
             baseline,
             note,
+            last_cwd,
+            last_opened_at,
         })
     }
 }
@@ -288,7 +315,9 @@ impl SessionStore {
         let root = fs::canonicalize(project_root).map_err(|e| {
             HarnessError::io(format!("canonicalize {}", project_root.display()), e)
         })?;
-        let meta = SessionMeta::new(id, root.display().to_string(), mode);
+        let mut meta = SessionMeta::new(id, root.display().to_string(), mode);
+        meta.last_cwd = Some(root.display().to_string());
+        meta.last_opened_at = Some(now_unix());
         self.write_meta(&meta)?;
         let events = self.paths.session_events_file(id);
         fs::write(&events, "").map_err(|e| HarnessError::io("create events.jsonl", e))?;
@@ -434,6 +463,57 @@ impl SessionStore {
             .load_approvals(id)?
             .iter()
             .any(|a| a.matches(tool, target)))
+    }
+
+    // ---- resume context and workspace references --------------------------
+
+    /// Record that the session was opened from `cwd` (resume context).
+    pub fn touch_open(&self, id: u32, cwd: &Path) -> Result<SessionMeta> {
+        let mut meta = self.load_meta(id)?;
+        let cwd_canon = fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+        meta.last_cwd = Some(cwd_canon.display().to_string());
+        meta.last_opened_at = Some(now_unix());
+        meta.updated_at = now_unix();
+        self.write_meta(&meta)?;
+        Ok(meta)
+    }
+
+    /// Record a task workspace path with the session (stored relative to the
+    /// harness root when possible, e.g. `workspaces/1/task-1`).
+    pub fn record_workspace(&self, id: u32, task_dir: &Path) -> Result<()> {
+        let mut meta = self.load_meta(id)?;
+        let rel = task_dir
+            .strip_prefix(&self.paths.root)
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|_| task_dir.display().to_string());
+        if !meta.workspaces.iter().any(|w| w == &rel) {
+            meta.workspaces.push(rel);
+            self.write_meta(&meta)?;
+        }
+        Ok(())
+    }
+
+    /// Drop a workspace reference from the session record (after cleanup).
+    pub fn forget_workspace(&self, id: u32, task_dir: &Path) -> Result<()> {
+        let mut meta = self.load_meta(id)?;
+        let rel = task_dir
+            .strip_prefix(&self.paths.root)
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|_| task_dir.display().to_string());
+        let before = meta.workspaces.len();
+        meta.workspaces.retain(|w| w != &rel);
+        if meta.workspaces.len() != before {
+            self.write_meta(&meta)?;
+        }
+        Ok(())
+    }
+
+    /// Store the baseline record (JSON) with the session metadata.
+    pub fn set_baseline(&self, id: u32, baseline: Json) -> Result<()> {
+        let mut meta = self.load_meta(id)?;
+        meta.baseline = Some(baseline);
+        self.write_meta(&meta)?;
+        Ok(())
     }
 }
 
