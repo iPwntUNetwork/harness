@@ -1,8 +1,8 @@
 # Agentic Coding Harness — Build Plan
 
-> **Status:** Living draft — requirements and architecture discussion  
-> **Last updated:** 2026-12-15  
-> **Current phase:** Phase 0 decisions drafted — see `Plans/phase-0-decisions.md` (awaiting user approval). No implementation has started.  
+> **Status:** Living plan — Phase 0 decisions confirmed (2026-12-15) except **one open point**: auto-promotion under Auto approval (see §4/§9). No implementation has started.
+> **Last updated:** 2026-12-15
+> **Current phase:** Phase 0 complete pending the Auto-approval promotion decision. Detailed evidence and rationale: `Plans/phase-0-decisions.md`; raw endpoint probes: `probes/results/`.
 > **Purpose:** Evolve this plan as decisions are made. Items labelled **Proposed** are recommendations, not confirmed requirements.
 
 ## 1. Project goal
@@ -17,18 +17,32 @@ The runtime must enforce role boundaries and permission choices. `AGENTS.md` and
 
 - Implementation language: **Rust**.
 - Target platforms: **Debian 12 and Debian 13**.
-- V1 is terminal-based; basic CLI versus interactive TUI is still open.
-- Deliver a binary. Agent settings, profiles, skills, MCP configuration/assets, and session data live under `~/.harness`.
-- Each new harness session uses the directory from which the harness was launched as its project/workspace root.
-- Sessions are saved and numbered. `/session <number>` reopens a saved session.
+- V1 terminal UX: **line-oriented interactive CLI** with streamed event lines and inline `[Y/N/A]` approval prompts; an `--json` event stream option for tests. A full TUI (ratatui) is deferred post-V1.
+- Deliver a binary: `cargo build --release` for `x86_64-unknown-linux-gnu`, built against Debian 12 (glibc ≥ 2.36) and verified on Debian 13; GitHub Releases artifact plus install script; `--version` / update check later.
+- Agent settings, profiles, skills, MCP configuration/assets, and session data live under `~/.harness`. Configuration format: **TOML** (`~/.harness/config.toml`) with `${VAR}` environment expansion and a `.env` loader (owner-only permissions); redaction filter on all logs/UI/session output.
+- Each new harness session uses the directory from which the harness is launched as its project/workspace root.
+- Sessions are saved and numbered (global IDs starting at `1`). `/session <number>` reopens a saved session.
+- Concurrency: one Coder task at a time per session; project lock file `~/.harness/locks/<hash-of-project-root>.lock`; a second session against the same project warns and requires confirmation.
 
 ### Model endpoints
 
-- V1 will use remote Ollama endpoints.
-- Support the relevant Ollama native `/api/...` endpoints and OpenAI-compatible `/v1/...` endpoints. These are different API surfaces; select the protocol/endpoint style per agent rather than assuming all endpoints behave identically.
-- Each agent has independent `BASE_URL`, `MODEL`, `TEMP`, context limit, and tool allowlist.
-- Placeholder/API keys may be supplied through an `.env` file that is excluded from Git. Do not log API keys or include their values in session metadata.
-- Endpoint behavior for the current target (`https://ruths-mac-studio-1.tailbc8eba.ts.net`, Ollama 0.40.10) is **verified** — see `Plans/phase-0-decisions.md` section A and raw evidence in `probes/results/`. Summary: both `/api` and `/v1` live, no auth enforced, tools + streaming + thinking verified on both, and only the native surface honors `options.num_ctx` (per-agent context limit). Re-verify against any new endpoint using `probes/`.
+- V1 uses remote Ollama endpoints. Protocol is selected **per agent**: `protocol = "native"` (default; `/api/chat`, `/api/show`, `/api/ps`, …) or `protocol = "openai"` (`/v1/chat/completions`, `/v1/models`).
+- Verified against the current target `https://ruths-mac-studio-1.tailbc8eba.ts.net` (Ollama 0.40.10) — see `Plans/phase-0-decisions.md` §A and `probes/results/`:
+  - Both surfaces live on the same base URL; base URL = scheme+host(+port).
+  - **No auth is enforced** (a bogus bearer token returns HTTP 200). API keys are optional; when configured the client sends `Authorization: Bearer <key>`. Keys are never logged, displayed, or stored in session metadata.
+  - Tool calls work on both surfaces (OpenAI: `arguments` is a JSON string; native: `arguments` is a JSON object). Streaming works on both (OpenAI: SSE `data:` lines ending with `[DONE]`; native: NDJSON, no sentinel, terminal line has `done: true` + stats).
+  - Thinking models return private reasoning in `reasoning` (OpenAI surface) or `thinking` (native surface). These fields are never displayed; the client keeps at most a length/count signal. `think` is a formatting switch only (it does not stop the model reasoning).
+  - **`options.num_ctx` is honored only by the native surface**; `/v1/chat/completions` ignores context-size settings and loads the model at its maximum context. Therefore native is the default protocol, and when `context_limit` is set with `protocol = "openai"` the harness logs a startup warning that the limit is advisory.
+- Each agent has independent `base_url`, `protocol`, `model`, `temperature`, `context_limit`, output limit, tool allowlist, and per-request timeout (default 600 s).
+- Streaming is the primary client path; non-streaming is retained for checks/tests. The UI shows elapsed time while waiting.
+- Error mapping: 404 unknown model → fail fast (`ModelNotFound`); 400 "does not support tools" → config error (`ToolsUnsupported`); network/timeout/5xx → retry with backoff. `finish_reason`/`done_reason` of `length` is surfaced as a truncation warning.
+  - Cancellation: dropping the streaming connection cancels generation server-side.
+- Proposed (confirmed) role→model defaults for the current endpoint:
+  - **Coder**: `qwen3-coder:30b`, `protocol = "native"`, temperature 0.2, `context_limit = 32768`.
+  - **Manager**: `qwen3:30b` (thinking model), `protocol = "native"`, temperature 0.3, `context_limit = 16384`.
+  - **Planner**: `qwen3:30b`, `protocol = "native"`, temperature 0.4, `context_limit = 16384`.
+  - Alternates: `devstral:24b` (no thinking, faster) for Manager/Planner, `krave-coder:latest` or `proteus-devstral:latest` for Coder, `mistral:7b` for fast tests, `whiterabbitneo-v3-7b` / `qwen3-abliterated:14b` as smaller options.
+  - Completion-only models (`llama2-uncensored`, `dolphin-mistral`, `neuraldaredevil-8b-*`) cannot be used for tool roles.
 
 ### Agent roles
 
@@ -40,7 +54,7 @@ The runtime must enforce role boundaries and permission choices. `AGENTS.md` and
   - Does not author or edit project code.
   - Delegates implementation to a Coder with a detailed task.
   - Checks whether the work is complete and reissues a focused task if verification finds a fixable problem.
-  - Should use a capable reasoning model; provider-specific reasoning settings remain open.
+  - Uses a capable reasoning model (`qwen3:30b` by default).
 - **Coder**
   - Performs the implementation work for its assigned task.
   - Does not spawn sub-agents and follows strict task and project instructions.
@@ -49,38 +63,45 @@ The runtime must enforce role boundaries and permission choices. `AGENTS.md` and
 
 ### Permission modes
 
-- **Auto approval:** the agent does not ask before edits or tool use.
+- **Auto approval:** the agent does not ask before edits or tool use (within role capabilities and hard boundaries).
 - **Ask first:** before a file edit or tool use, ask the user; the user can answer **Y** (allow), **N** (deny), or **A** (always).
-- **Non-destructive:** proceed without asking for actions classified as non-destructive; ask first if an action may be destructive.
+- **Non-destructive:** proceed without asking for actions classified as non-destructive; ask first if an action may be destructive or externally side-effecting (classification table in §6).
 - Runtime role limits and hard safety boundaries still apply in every mode. “Auto approval” means no per-action confirmation within the configured capabilities; it does not grant a role tools it does not have.
-- **Confirmed session scope:** `A (always)` applies only within the current session. For a file-edit approval, it is path-specific: approving an edit to `src/main.rs` allows later edits to that same path for that session without asking, but grants no permission for another file or a different action/tool. More generally, any setting changed during a running session is a session-local override; it must not silently modify global defaults or affect other sessions. Overrides may be saved with that numbered session for resumption, but must never become defaults for new sessions.
-- The exact destructive-action classification still needs a decision.
+- **Confirmed session scope:** `A (always)` applies only within the current session. It never changes global defaults or carries to another session. `A` is stored with the numbered session record (so resumption keeps it); new sessions start without it.
+- **Confirmed `A` target scope:** `A` applies to `(tool + normalized target)`:
+  - file edit → the exact path;
+  - shell → the exact command string (whitespace-normalized);
+  - configured check → the check name;
+  - network → the host (not the full URL);
+  - MCP → `server/tool`;
+  - workspace git write → the git subcommand scoped to the task workspace;
+  - promotion → the exact file path.
+- `A` is **never offered** for deploy/publish commands, out-of-bounds writes, destructive system ops, or forbidden git operations (§6).
+- **Open point:** whether successful changes are promoted automatically under Auto approval (see §4 and §9).
 
 ### Modes
 
-- **`/goal`**: pursue the stated goal without routine human input; ask for help when genuinely stuck or when a decision/permission is required. The exact definition of “stuck” and whether goal runs have a hard deadline are open.
+- **`/goal`**: pursue the stated goal autonomously within policy; ask for help when genuinely stuck or when a permission/decision is required. **Confirmed stuck criteria:** (1) `max_repair_cycles` (default 3) consecutive Coder attempts on the same task produce no new diff and the same failing check; (2) the verifier reports `blocked`/`unverified` and no configured check can advance it; (3) a required credential/input is missing. **Soft resource cap:** `max_goal_minutes = 120` (configurable; 0 = unlimited) checked at the same monotonic points as `/grind`; on hitting the cap, preserve state and ask the user whether to continue.
 - **`/grind <duration>`**: keep systematically trying plausible approaches until success, a blocker requiring user input, or the duration expires.
-  - Examples: `/grind 300s`, `/grind 5m`, `/grind 1h`.
+  - Parser: `N` + unit `s|m|h` (`300s`, `5m`, `1h`), plus compound forms (`1h30m`, `90m`); max 24 h; zero, negative, non-numeric, or over-max durations are rejected with a clear error.
   - Normalize the requested duration to seconds and use a monotonic deadline starting when the command is accepted.
-  - Model/API waits, tool execution, and verification count toward the wall-clock duration.
-  - At the deadline, stop scheduling work, cancel in-flight requests/processes where possible, preserve the workspace and attempt log, and report the partial result. Do not start another model call just to write a timeout summary.
+  - Model/API waits, tool execution, verification, and retries count toward the wall-clock duration.
+  - At the deadline, stop scheduling work, cancel in-flight requests (drop the stream) and kill running check subprocesses, preserve the workspace and attempt log, and report the partial result. Do not start another model call just to write a timeout summary.
   - Permission and safety rules remain hard limits; the timer does not override them.
   - Verified success or a blocker may end the run before the deadline.
 
 ### Skills, MCPs, and activity view
 
-- Include a `Skills/` directory using the intended skills.sh-compatible format. Confirm the precise layout before implementation; a commonly used structure is `Skills/<skill-name>/SKILL.md`.
-- MCP servers/configuration are part of the `~/.harness` assets. MCP tools must be controlled by the same per-role tool allowlists and permission gates as built-in tools.
-- Provide a terminal view of agent activity: delegation briefs, concise rationale, tool/MCP calls, files/diffs, verification results, retries, and status. The UI should not depend on displaying a raw private-reasoning transcript.
+- `Skills/` directory under `~/.harness` using skills.sh-compatible layout: `~/.harness/Skills/<skill-name>/SKILL.md`. A skill is markdown instructions; skills containing scripts require ask-first in Non-destructive mode.
+- MCP servers/configuration: `~/.harness/mcp/servers.json` (standard MCP server config: command/args/env or URL). MCP tools must be controlled by the same per-role tool allowlists and permission gates as built-in tools; an MCP tool that does not declare its classification defaults to **ask**; a declared `read_only` MCP tool may be auto-allowed in Non-destructive mode.
+- Activity view: line-based event stream showing delegation briefs, concise rationale, tool/MCP calls, files/diffs, verification results, retries, and status; elapsed time while a model call is pending; `--json` event stream for tests. The UI never displays raw private reasoning (`reasoning`/`thinking` fields).
 
-## 3. Proposed V1 configuration and storage layout
-
-Proposed layout (to refine after choosing the config format):
+## 3. Configuration and storage layout
 
 ```text
 ~/.harness/
-  config.toml                 # global defaults, agent profiles, tools, permissions
-  .env                        # local endpoint keys/placeholders; never commit
+  config.toml                 # global defaults, agent profiles, tools, permissions (TOML, ${VAR} expansion)
+  .env                        # local endpoint keys/placeholders; owner-only permissions; never committed
   profiles/
     MANAGER.md
     CODER.md
@@ -89,121 +110,143 @@ Proposed layout (to refine after choosing the config format):
   Skills/
     <skill-name>/SKILL.md
   mcp/
-    ...                       # MCP definitions/assets, or references from config.toml
+    servers.json              # MCP server definitions
   sessions/
     1/
-      session metadata and event history
+      meta.json               # project root, modes, model/profile names, session-local overrides, approvals, workspace refs
+      events.jsonl            # event history / attempt ledger / verification evidence
+      approvals.json
     2/
       ...
   workspaces/
-    ...                       # isolated task worktrees/snapshots
+    <session>/<task>/         # isolated task worktree/snapshot (+ repo/ and backup/)
+  locks/
+    <hash-of-project-root>.lock
 ```
 
-- Project `AGENTS.md` and `Plans/` remain in the user's project directory; they are distinct from the harness-wide profiles/assets in `~/.harness`.
-- **Proposed secret handling:** use `~/.harness/.env` with owner-only permissions for runtime values; include `.env` in the harness source repository's `.gitignore` and provide only a redacted `.env.example`. Support env-variable references in `config.toml`; redact values from errors, UI, and logs.
-- Binary installation location and upgrade path are still open.
+- Project `AGENTS.md`, `Plans/`, and project-local `harness.toml` remain in the user's project directory; they are distinct from the harness-wide assets in `~/.harness`.
+- **Secret handling (confirmed):** `~/.harness/.env` with owner-only permissions for runtime values; `.env` is in the harness source repository's `.gitignore` with only a redacted `.env.example`; `config.toml` supports `${VAR}` references; values are redacted from errors, UI, logs, and session metadata.
+- Binary installation location: GitHub Releases artifact + install script (exact install path decided in Phase 8).
 
-## 4. Workspace protection proposal
-
-The user asked the design to work out workspace protection. Proposed direction:
+## 4. Workspace protection (CONFIRMED)
 
 1. Treat the launch directory as the session's project root and record its canonical path in session metadata. Do not silently switch the project root to `~/.harness`.
-2. Run coding tasks in a per-task isolated workspace beneath `~/.harness/workspaces/<session>/<task>/`. For Git projects, prefer a dedicated worktree or equivalent isolated checkout.
-3. Preserve the starting state, including pre-existing tracked modifications and untracked files. Never silently stash, clean, reset, overwrite, or discard the user's original work.
-4. Run Coder edits and verification in the isolated task workspace. Keep it after failure, timeout, or cancellation so `/session <number>` can resume or inspect it.
-5. After verification, show the diff and promote changes back to the user's project according to the selected permission mode. Detect conflicts and ask before overwriting/deleting user data. The Manager never performs the promotion itself; the harness owns this operation.
-6. For non-Git directories, either make a safe snapshot-based workspace or explicitly require an opt-in in-place mode. Decide the V1 fallback after testing the cost and correctness of copying projects.
-7. Keep destructive Git operations (for example, reset/clean/force operations) denied by default, regardless of mode, unless an explicit policy is designed and approved.
+2. Run coding tasks in a per-task isolated workspace beneath `~/.harness/workspaces/<session>/<task>/`.
+3. **Git projects:** create an isolated checkout with `git -C <root> worktree add --detach <workspace>/repo HEAD`, then overlay the user's current on-disk state: enumerate modified/untracked files with `git -C <root> status --porcelain -z` and copy those files (including recorded deletions) into the task workspace. Result: the task workspace starts as an exact copy of what the user sees, including dirty and untracked files, without touching the original. Verify the overlay by comparing `git status --porcelain -z` of the task workspace to the original; mismatch → abort with a clear error.
+4. Never run stash/clean/reset/checkout/restore against the user's directory. Destructive git operations are denied in all modes by default (§6).
+5. **Non-Git projects:** copy the directory tree into the task workspace. If the tree exceeds the cap (2 GB or 50 000 files), refuse to auto-copy and offer: (a) explicit user opt-in to **in-place mode** for that session (Coder edits the project directly; still no destructive ops; promotion is a no-op), or (b) abort. In-place mode is never the silent default.
+6. Run Coder edits and verification in the isolated task workspace. Keep the workspace after success, failure, timeout, or cancellation so `/session <number>` can resume or inspect it. `harness clean` prunes old workspace dirs with confirmation.
+7. **Promotion (harness-owned; Manager never triggers file writes):**
+   - Compute the task diff vs the baseline snapshot.
+   - In **Ask first** and **Non-destructive**: show the diff summary and per-file list, then ask `Y/N/A` per file (`A` = exact path, session-scoped).
+   - In **Auto approval**: *(OPEN — see below)*.
+   - Conflict detection: if the user's original changed since the baseline for any affected file/hunk, do **not** clobber — report the conflict and ask the user in every mode.
+   - Non-Git / new files: copy with a pre-write backup of any overwritten file under `~/.harness/workspaces/<session>/<task>/backup/`.
+8. **Baseline record:** store `{project_root, head_commit (if git), file list + hashes of changed/untracked files, timestamp}` with the session so conflict detection is possible later.
 
-**Open point:** whether successful changes are applied automatically under Auto approval, and how per-file Ask first approvals interact with isolated workspaces and final promotion.
+**Open point (pending user answer):** whether successful changes are applied automatically under Auto approval after verification passes, or whether promotion always prompts once (diff shown, per-file `Y/N/A`).
 
-## 5. Proposed Manager verification contract
+## 5. Manager verification contract (CONFIRMED)
 
-The Manager must not edit code, but it needs enough evidence to decide whether the Coder's task is complete. Proposed separation:
+- The task brief created by the Manager contains acceptance criteria and relevant project instructions; the harness passes them verbatim to the Coder and to the verifier report.
+- **Configured checks only:** project-local `harness.toml` at the project root defines `[[checks]]` entries (`name`, `command` as argv, `timeout_seconds`). Only checks defined there are runnable; the Manager (or Coder) cannot invent arbitrary verification commands. If no checks are configured, verification is diff-inspection only and the Manager reports `unverified` when criteria need execution evidence.
+- **Verifier tools exposed to the Manager (read-only, run in the task workspace):**
+  - `verify_diff` → structured summary: files added/modified/deleted, `+n/-m` per file, unified diff capped at N lines.
+  - `run_check(<name>)` → runs one configured check in the workspace; returns `{exit_code, duration_s, stdout_tail, stderr_tail, truncated}` (argv only, no shell interpolation).
+  - `list_checks` → names + commands.
+  - The Manager has no write tool and cannot modify the workspace or the original project.
+- **Loop:** Manager → `delegate_coder(brief)` → Coder works in the isolated workspace → harness collects verifier evidence → Manager judges against criteria → accept, or reissue a focused follow-up task quoting the failing check output; cap `max_repair_cycles = 3` (configurable). At cap or blocked → report `blocked` with evidence.
+- Evidence (diff summary, check exit codes/output tails, durations) is recorded in the session event log.
 
-- The task brief contains acceptance criteria and relevant project instructions.
-- The harness provides a restricted verification capability: inspect changed files/diffs and run checks explicitly allowed/configured for the project, in the isolated workspace.
-- The verification capability returns concrete evidence (exit codes, concise output, diff summary). It is not a general write tool for the Manager.
-- The Manager checks that evidence against the acceptance criteria. If a fix is needed, it sends the Coder a narrow follow-up task. It reports blocked or unverified if the evidence is insufficient.
-- User-defined checks are preferred over guessed commands. Decide whether V1 allows the Manager to request arbitrary test/build commands or only configured checks.
+## 6. Permission and tool policy (CONFIRMED)
 
-## 6. Proposed permission and tool policy
+Permission prompts are separate from capability boundaries. Role capabilities and workspace boundaries are hard limits in every mode; modes only control whether a confirmation prompt is shown.
 
-Permission prompts are separate from capability boundaries:
+### Destructive-action classification (Non-destructive mode)
 
-| Mode | Proposed behavior |
-|---|---|
-| Auto approval | Do not ask for each allowed edit/tool call. Still enforce role capabilities, workspace boundaries, command policy, deadlines, and secret redaction. |
-| Ask first | Prompt before every file edit or tool call. `Y` allows this call; `N` denies it. For a file edit, `A` allows future edits to that exact file path for the current session only; it does not approve edits to other paths or unrelated tools. It never changes global defaults or carries to another session. Define analogous scope for non-file tool approvals. |
-| Non-destructive | Automatically allow read-only/reversible actions inside the isolated workspace; ask before actions classified as destructive or externally side-effecting. Define the classifier and examples before implementation. |
+| # | Action | Class | Non-destructive behavior |
+|---|---|---|---|
+| 1 | Read/list/search files, `git status/diff/log/show` (read-only) | read-only | auto |
+| 2 | Create/edit files inside the isolated task workspace | workspace-write | auto (promotion is the gate) |
+| 3 | Delete/rename/move files inside the task workspace | workspace-write-destructive | **ask** |
+| 4 | Run a configured check (`run_check`) or test/build command from the project's check list | check-run | auto |
+| 5 | Non-configured shell command classified read-only (`ls`, `cat`, `grep`, `wc`, `find -name`, …) inside workspace | shell-readonly | auto |
+| 6 | Any other shell command | shell | **ask** |
+| 7 | Git write ops inside the task workspace (`add`, `commit`, `branch`, `tag` locally) | workspace-write | auto |
+| 8 | Network access: `curl`/`wget`, package installs (`apt`, `pip`, `npm install`, `cargo add`), anything fetching from the network | external | **ask** |
+| 9 | Remote git writes: `git push`, force-push, tag push | external-destructive | **ask** (force-push denied unless explicitly approved per call) |
+| 10 | Deploy/publish/release commands | external-destructive | **ask** (never auto) |
+| 11 | MCP tool call | per MCP tool declaration (`read_only`, `write`, `external`); undeclared defaults to **ask** | ask auto only if declared `read_only` |
+| 12 | Promote/apply changes to the user's project | promotion | **ask** per file (Auto approval outcome open — §4) |
+| 13 | Write outside the task workspace (home dir, `/etc`, other projects) | out-of-bounds | **deny** (hard boundary, not a prompt) |
+| 14 | Destructive system ops (`rm -rf /`-style, `chmod`/`chown` outside workspace, `systemctl`, killing foreign processes) | destructive | **deny** by default; never auto in any mode |
+| 15 | `git reset --hard`, `git clean -[fdx]`, `git checkout -- .`, `git restore .`, `git stash`, `git branch -D`, history rewrites | forbidden-git | **deny** in all modes by default (policy override requires explicit config) |
 
-Initial actions to classify explicitly: reads/searches, writes/overwrites, deletes, shell commands, test/build commands, network requests, package installs, MCP calls, Git operations, writes outside the project, and deployments. Every MCP tool is subject to the same checks; an MCP server cannot bypass the harness policy.
+### Hard denials (all modes, including Auto approval)
 
-## 7. Sessions and commands
+- Any write outside the task workspace and `~/.harness`.
+- The forbidden-git list (#15) against the original project; in the task workspace, `reset`/`clean`/`stash` are also denied in V1.
+- Reading/printing secret values; `.env` contents are redacted wherever logged/displayed and tools may not exfiltrate them over the network.
+- Role capability violations (Manager writes, Coder spawning, Planner writing outside `Plans/`).
 
-- Allocate persistent numbered session IDs, proposed to start at `1` and increase globally under `~/.harness/sessions/`.
-- Store the project root, mode/task state, model/profile names, session-local setting overrides, event history, approvals, attempt ledger, and isolated workspace paths. Store secret references, never secret values.
-- Runtime setting changes and standing approvals belong only to that session record; they do not modify global configuration or leak into another session. A newly created session starts from global defaults.
-- `/session <number>` restores the recorded session and project root, including that session's local overrides. If the user invokes it from a different directory, show which workspace will be resumed rather than silently redirecting.
+### `A` (always) scope
+
+- `A` applies to `(tool + normalized target)` for the current session only (target keys in §2). Stored in the session record, never in global config.
+- `A` is never offered for rows #10, #13, #14, #15 (external-destructive/deploy, out-of-bounds, destructive, forbidden-git) — those stay per-call or denied.
+
+## 7. Sessions and commands (CONFIRMED)
+
+- Allocate persistent numbered session IDs starting at `1` and increasing globally under `~/.harness/sessions/<n>/` (`meta.json`, `events.jsonl`, `approvals.json`).
+- Store the project root, mode/task state, model/profile names, session-local setting overrides, event history, approvals, attempt ledger, baseline record, and isolated workspace paths. Store secret references, never secret values.
+- Runtime setting changes and standing approvals belong only to that session record; they do not modify global configuration or leak into another session. A new session starts from global defaults.
+- `/session <number>` restores the recorded session and project root, including that session's local overrides. If invoked from a different directory than the recorded project root, print both paths and require explicit `y` before opening; never silently redirect. On open, show a summary (status: complete/partial/blocked/awaiting input; last activity; pending approvals) before continuing.
 - On interruption or `/grind` timeout, retain the worktree and session state. Report whether the task is complete, partial, blocked, or awaiting user input.
-- Other useful commands to consider: `/plan`, `/status`, `/cancel`, `/help`, and a session-list command. Exact command names are not yet confirmed.
+- Commands: `harness [--mode <auto|ask|non-destructive>] [--session <n>]`; in-session `/goal`, `/grind <duration>`, `/session <n>`, `/plan`, `/status`, `/cancel`, `/help`, `/sessions`; plus `harness clean` for workspace pruning.
 
 ## 8. Suggested V1 architecture
 
-1. **Rust CLI/TUI front end** — commands, session selection, status/activity stream, approvals, cancellation, and diff display.
+1. **Rust CLI front end (line-oriented interactive)** — commands, session selection, status/activity stream, approvals, cancellation, and diff display.
 2. **Orchestrator** — controls role lifecycles and state transitions. Manager may delegate only to Coder; Planner cannot spawn; Coder cannot spawn.
-3. **Per-agent model clients** — separate config and client per role; adapters for Ollama native `/api` and OpenAI-compatible `/v1` behavior.
+3. **Per-agent model clients** — separate config and client per role; adapters for Ollama native `/api` and OpenAI-compatible `/v1` behavior, sharing one internal `ChatRequest/ChatResponse/ToolCall/Done` model; streaming primary.
 4. **Policy-enforced tool executor** — checks role, mode, allowed tool, workspace path, approval, and timeout before every built-in or MCP action.
-5. **Workspace manager** — creates/retains isolated worktrees or snapshots and safely promotes verified changes.
-6. **Verification runner** — runs configured checks and returns evidence without giving the Manager edit access.
+5. **Workspace manager** — creates/retains isolated worktrees or snapshots with dirty/untracked overlay and safely promotes verified changes.
+6. **Verification runner** — runs configured checks from project `harness.toml` and returns evidence without giving the Manager edit access.
 7. **Session store/event log** — supports numbered sessions, resume, auditability, and credential redaction.
 
-A single active Coder and no parallel workers is a useful V1 simplification, but has not been confirmed.
+One active Coder per session at a time (confirmed V1 simplification).
 
-## 9. Important decisions still open
+## 9. Open decisions
 
-### Must decide before implementation
+Only one decision remains open from Phase 0:
 
-1. **Ollama protocol details — RESOLVED (probed, see `Plans/phase-0-decisions.md` §A):** protocol per agent (`native` default, `openai` optional); no auth enforced (bogus bearer accepted); tool calls verified both surfaces; streaming verified (SSE + `[DONE]` on `/v1`, NDJSON no sentinel on `/api`); thinking models return `reasoning`/`thinking` fields; `options.num_ctx` honored only on native. Open: user approval of role→model defaults.
-2. **Workspace implementation:** Git worktree plus preservation of dirty/untracked state; safe non-Git fallback; how and when changes are promoted to the original directory.
-3. **Permission classifier and non-file `A` scope:** define concrete examples for destructive vs non-destructive actions and how `A` applies to shell/MCP/network and other non-file tools. File-edit `A` is confirmed as permission for that exact path for the current session only; global or cross-session standing approval is not allowed.
-4. **Manager verification powers:** configured checks only or user-approved custom commands; how acceptance criteria are supplied when the task is vague.
-5. **Session resume semantics:** whether a reopened session continues automatically or presents a summary and waits for user direction; session numbering and archive/retention policy.
+1. **Promotion under Auto approval:** after verification passes, should the harness apply the task-workspace changes back into the user's project automatically (conflicts always prompt), or should it still show the diff and ask once (`Y/N/A` per file) even in Auto approval? See §4.
 
-### Needed to complete the V1 specification
+Everything else in the Phase 0 specification is resolved and recorded in §2–§7 of this plan and in `Plans/phase-0-decisions.md` (detailed rationale and endpoint evidence in §A–§G there).
 
-6. **`/goal` stuck conditions and limits:** repeated failure/no-progress rules, missing information/credentials, permission blocks, and whether goal has a hard runtime ceiling.
-7. **`/grind` parser:** single quantity+unit only (`300s`, `5m`, `1h`) or compound forms such as `1h30m`; maximum accepted duration; behavior on invalid/zero values.
-8. **Terminal UX:** basic CLI versus TUI and how the activity/approval/diff panels should work.
-9. **Configuration:** TOML/YAML/other, config overrides, role-specific endpoint fields, context/output limits, per-call timeouts, and rate/cost options.
-10. **Skills/MCP policy:** exact skills.sh layout, whether skills may contain scripts, which profiles can load them, MCP launch/config format, and network permissions.
-11. **Concurrency:** one Coder at a time or parallel Coder tasks; behavior when two sessions target the same project.
-12. **Distribution:** binary release method, supported CPU architectures, minimum Rust/glibc compatibility, and upgrade process.
+## 10. Implementation phases
 
-## 10. Suggested implementation phases
+### Phase 0 — finish product and safety contract — DONE (one point open)
 
-### Phase 0 — finish product and safety contract
-
-- Confirm the open workspace, verification, and permission designs.
-- Write a role/tool capability matrix and destructive-action table.
-- Define session lifecycle, endpoint protocol selection, and acceptance tests.
+- Confirm the open workspace, verification, and permission designs. ✅
+- Write a role/tool capability matrix and destructive-action table. ✅ (§6)
+- Define session lifecycle, endpoint protocol selection (✅ verified, §2), and acceptance tests. ✅
 
 ### Phase 1 — Rust foundation and persistent config
 
-- Create the Rust application, command structure, configuration loading, environment expansion, redaction, structured logging, and tests.
+- Create the Rust application, command structure, configuration loading (TOML + `${VAR}` expansion + `.env`), redaction, structured logging, and tests.
 - Establish the `~/.harness` directory layout and safe file permissions.
 - Build and test on Debian 12 and 13.
 
 ### Phase 2 — Ollama clients
 
-- Implement separate per-agent clients for the selected native `/api` and OpenAI-compatible `/v1` routes.
-- Test streaming, authentication/header behavior, tool calls, context settings, failures, and cancellation against local mock servers and the intended remote Ollama deployments.
+- Implement per-agent native `/api` and OpenAI-compatible `/v1` clients with streaming-first behavior, tool calls, thinking-field stripping, error mapping, timeouts, cancellation.
+- Test against local mock servers (replaying the recorded shapes in `probes/results/`) and the remote endpoint.
 
 ### Phase 3 — sessions and workspace isolation
 
 - Implement numbered sessions and `/session <number>`.
 - Record launch directory and resume context.
-- Implement Git worktree/snapshot strategy without mutating the original worktree; test dirty files, untracked files, timeouts, and conflicts.
+- Implement Git worktree + dirty/untracked overlay and the non-Git fallback; test dirty files, untracked files, timeouts, and conflicts.
 
 ### Phase 4 — role policies and Planner
 
@@ -213,19 +256,19 @@ A single active Coder and no parallel workers is a useful V1 simplification, but
 
 ### Phase 5 — tool permissions and MCP
 
-- Implement Auto approval, Ask first, and Non-destructive modes through the runtime policy gate.
+- Implement Auto approval, Ask first, and Non-destructive modes through the runtime policy gate, including the classification table and `A` target keys.
 - Add approval persistence behavior and apply the policy to MCP tools.
 - Test denied, allowed, timeout, cancellation, and destructive-action cases.
 
 ### Phase 6 — Coder, Manager, and verification
 
 - Implement scoped Coder tasks in isolated workspaces.
-- Add Manager delegation, evidence-based verification, and focused repair requests.
+- Add Manager delegation, evidence-based verification (`verify_diff`, `run_check`, `list_checks`), and focused repair requests.
 - Test that Manager cannot edit and that Coder cannot spawn or escape the workspace.
 
 ### Phase 7 — terminal UX and modes
 
-- Add activity/approval/diff view and `/goal`, `/grind`, `/session`, status, and cancellation flows.
+- Add line-based activity/approval/diff view and `/goal`, `/grind`, `/session`, status, and cancellation flows.
 - Test monotonic deadline behavior, including API waits and subprocess termination.
 
 ### Phase 8 — packaging and documentation
@@ -237,12 +280,12 @@ A single active Coder and no parallel workers is a useful V1 simplification, but
 - The binary runs on Debian 12 and Debian 13 from the user's current project directory.
 - Runtime assets/settings are stored under `~/.harness`; the launch directory is retained as that session's project root.
 - Numbered sessions persist and `/session <number>` reopens the selected session with its workspace and event history.
-- Each agent can target its own remote Ollama endpoint/model; native `/api` and OpenAI-compatible `/v1` behavior is explicit per profile.
+- Each agent can target its own remote Ollama endpoint/model; native `/api` and OpenAI-compatible `/v1` behavior is explicit per profile; `context_limit` is enforced via `options.num_ctx` on native and warned as advisory on openai.
 - `.env` values are not committed, displayed, or logged.
 - Planner writes only an approved plan under `Plans/` and cannot build, edit code, or spawn.
 - Manager delegates to Coder and verifies evidence but cannot edit project files.
 - Coder cannot spawn agents or write outside the allowed task workspace.
-- Permission modes behave as defined, including for MCP actions; `A` approvals and runtime setting changes are scoped to one numbered session and never alter global defaults or leak to another session. For file edits, `A` authorizes only the exact approved path for the remainder of that session.
+- Permission modes behave as defined, including for MCP actions; `A` approvals and runtime setting changes are scoped to one numbered session and never alter global defaults or leak to another session. File-edit `A` authorizes only the exact approved path; other tools use the confirmed target keys.
 - Pre-existing project changes are preserved; the user can inspect changes before or during promotion according to the selected permission mode.
 - `/grind 300s` and `/grind 5m` both use a five-minute monotonic wall-clock budget, including model/tool waits, and stop safely on expiry.
 - `/goal` asks for help on its agreed blocker conditions and otherwise proceeds autonomously within policy.
@@ -250,4 +293,4 @@ A single active Coder and no parallel workers is a useful V1 simplification, but
 
 ## 12. Current next step
 
-Phase 0 is drafted in `Plans/phase-0-decisions.md`: the Ollama endpoint contract is verified and proposals are written for workspace protection, Manager verification, the permission classifier, modes/sessions, and V1 engineering choices. **Awaiting the user's answers to the decision list (§H of that file).** On approval: merge the accepted decisions back into this plan and begin Phase 1 (Rust foundation and persistent config). Do not begin implementation until the user confirms the Phase 0 decisions.
+Phase 0 is complete except the **Auto-approval promotion** question (§9.1). Once the user answers it, record the answer in §4/§6 and start **Phase 1** (Rust foundation and persistent config). Do not begin implementation until the user confirms.

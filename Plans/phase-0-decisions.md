@@ -1,6 +1,6 @@
 # Phase 0 Decisions — Agentic Coding Harness
 
-> **Status:** Draft for user approval
+> **Status:** Confirmed 2026-12-15 except **§C6 / §H.3** (promotion under Auto approval — awaiting answer). Accepted decisions are merged into `Plans/agentic-coding-harness-build-plan.md` §2–§7.
 > **Date:** 2026-12-15
 > **Companion to:** `Plans/agentic-coding-harness-build-plan.md`
 > **Verified evidence:** `probes/results/` (raw probe output from the live endpoint)
@@ -297,16 +297,23 @@ Confirmed: file-edit `A` = exact path, session-local, never global. Proposal for
 
 ---
 
-## H. Decisions requested from the user
+## H. Decision status (updated 2026-12-15)
 
-Answer with just the numbers (or "all defaults OK"):
+| # | Topic | Status |
+|---|---|---|
+| 1 | A/B — endpoint contract + role→model defaults | ✅ CONFIRMED |
+| 2 | C — workspace protection (worktree + overlay, non-Git copy/opt-in, conflict detection) | ✅ CONFIRMED |
+| 3 | C6 — **promotion under Auto approval** | ⏳ OPEN — see below |
+| 4 | D — verification via `harness.toml` checks only, max 3 repair cycles | ✅ CONFIRMED |
+| 5 | E — classification table + `A` target keys | ✅ CONFIRMED |
+| 6 | F — `/grind` compound durations max 24h; `/goal` stuck rules + soft 120 min cap | ✅ CONFIRMED |
+| 7 | G — TOML config, line CLI (no TUI in V1), `Skills/<name>/SKILL.md`, `mcp/servers.json`, GitHub Releases binary | ✅ CONFIRMED |
 
-1. **A/B** — Endpoint contract and proposed role→model defaults (`qwen3-coder:30b` Coder, `qwen3:30b` Manager/Planner, native protocol) — OK?
-2. **C** — Workspace protection: git worktree + dirty/untracked overlay; non-Git copy with 2 GB/50k-file cap and explicit in-place opt-in; auto-promote in Auto approval with conflict detection, ask otherwise — OK?
-3. **C6** — Auto-promote after verification under Auto approval: yes (proposal) or always ask?
-4. **D** — Verification via project-local `harness.toml` checks only; max 3 repair cycles — OK?
-5. **E** — Classification table, especially "edits inside the isolated task workspace are auto-allowed in Non-destructive mode" and the `A` target-key scheme — OK?
-6. **F** — `/grind` compound durations allowed, max 24 h; `/goal` stuck rules + soft 120 min cap — OK?
-7. **G** — TOML config, line-based CLI (no TUI in V1), `Skills/<name>/SKILL.md`, `mcp/servers.json`, GitHub Releases binary — OK?
+### Open question 3 — what exactly is being asked?
 
-Any "no" → we discuss that item; everything marked OK moves into the build plan and Phase 1 starts.
+When work happens in the isolated task workspace, the Coder's edits never touch the user's real project directory until **promotion** applies the diff back. The question is only about what happens in **Auto approval mode** *after* the Manager has accepted the work:
+
+- **Option A — auto-promote:** apply the verified diff to the user's project automatically, without asking. Only conflicts prompt (if the user changed an affected file since the baseline, the harness stops and asks instead of overwriting). Rationale: Auto approval means the user already opted into no per-action prompts, and verification passed.
+- **Option B — always ask once at promotion:** even in Auto approval, show the diff summary and ask once before touching the real project (per-file `Y/N/A`, same as Ask first). Rationale: the isolated workspace is a sandbox, and writes to the real project are a separate, higher-stakes event — this is the only moment the user's actual files change.
+
+(`A` at promotion stays path-scoped and session-only in either option.)
