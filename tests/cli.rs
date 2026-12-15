@@ -1012,3 +1012,81 @@ fn project_lock_warns_and_requires_confirmation_when_held_by_live_session() {
     fs::remove_dir_all(&home).ok();
     fs::remove_dir_all(&proj).ok();
 }
+
+// ---------------------------------------------------------------------------
+// Phase 4: role policies and instruction loading
+// ---------------------------------------------------------------------------
+
+#[test]
+fn roles_command_shows_capabilities_and_instruction_precedence() {
+    let home = fresh_home("p4-roles");
+    let proj = project_dir("p4-roles");
+    assert!(run(&home, &proj, &["init"]).status.success());
+    fs::write(proj.join("AGENTS.md"), "# Project rules\nAlways run the linter.\n").unwrap();
+
+    let out = run(&home, &proj, &["roles"]);
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    let s = stdout(&out);
+    assert!(s.contains("role: planner"), "{s}");
+    assert!(s.contains("role: manager"), "{s}");
+    assert!(s.contains("role: coder"), "{s}");
+    // Planner: read-only tools + write_plan only; no shell.
+    assert!(s.contains("write scope: project-plans; shell: none; delegate: no"), "{s}");
+    // Manager: no write scope, checks only.
+    assert!(s.contains("write scope: none; shell: configured-checks-only; delegate: delegate_coder"), "{s}");
+    // Coder: task workspace + shell, cannot delegate.
+    assert!(s.contains("write scope: task-workspace; shell: workspace-shell; delegate: no"), "{s}");
+    // Project AGENTS.md is loaded between shared and role profiles.
+    assert!(s.contains("shared=") && s.contains("project="), "{s}");
+    assert!(s.contains(&proj.join("AGENTS.md").display().to_string()), "{s}");
+
+    // `roles show planner` includes the generated hard-boundary block last.
+    let out = run(&home, &proj, &["roles", "show", "planner", "--project", &proj.display().to_string()]);
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    let s = stdout(&out);
+    assert!(s.contains("Always run the linter."), "{s}");
+    assert!(s.contains("Planner profile"), "{s}");
+    assert!(s.contains("Hard boundaries (enforced by the harness runtime for role: planner)"), "{s}");
+    assert!(s.contains("may NOT edit project code"), "{s}");
+    let i_proj = s.find("Always run the linter.").unwrap();
+    let i_role = s.find("Planner profile").unwrap();
+    let i_hard = s.find("Hard boundaries").unwrap();
+    assert!(i_proj < i_role && i_role < i_hard, "precedence order wrong: {s}");
+    // Coder prompt never claims planner capabilities.
+    let out = run(&home, &proj, &["roles", "show", "coder"]);
+    assert!(stdout(&out).contains("isolated task workspace"));
+    assert!(!stdout(&out).contains("Planner profile"));
+
+    // Unknown role fails cleanly.
+    let out = run(&home, &proj, &["roles", "show", "wizard"]);
+    assert!(!out.status.success());
+    fs::remove_dir_all(&home).ok();
+    fs::remove_dir_all(&proj).ok();
+}
+
+#[test]
+fn role_capability_limits_cannot_be_widened_by_allowlist() {
+    // The config allowlist may only narrow the role's hard tool set.
+    use harness::roles::RolePolicy;
+    use harness::types::{Role, Tool};
+    let planner = RolePolicy::for_role(Role::Planner);
+    let wide: Vec<String> = ["read", "write", "edit", "bash", "delegate_coder", "write_plan", "fetch"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let eff: Vec<&str> = planner.effective_tools(&wide).iter().map(|t| t.name()).collect();
+    assert_eq!(eff, vec!["read", "write_plan"]);
+    assert!(!planner.may_use_tool(Tool::Write));
+    assert!(!planner.may_use_tool(Tool::Bash));
+    assert!(!planner.may_use_tool(Tool::DelegateCoder));
+    // Narrowing works too.
+    let narrow = vec!["read".to_string()];
+    let eff: Vec<&str> = planner.effective_tools(&narrow).iter().map(|t| t.name()).collect();
+    assert_eq!(eff, vec!["read"]);
+    // Manager never writes; Coder never delegates.
+    let manager = RolePolicy::for_role(Role::Manager);
+    assert!(!manager.may_use_tool(Tool::Write) && !manager.may_use_tool(Tool::Edit));
+    let coder = RolePolicy::for_role(Role::Coder);
+    assert!(!coder.may_use_tool(Tool::DelegateCoder) && !coder.may_use_tool(Tool::WritePlan));
+    assert!(!coder.may_delegate_to(Role::Coder));
+}

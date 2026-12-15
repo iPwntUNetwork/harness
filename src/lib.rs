@@ -14,6 +14,7 @@ pub mod log;
 pub mod paths;
 pub mod proc;
 pub mod redact;
+pub mod roles;
 pub mod session;
 pub mod sha256;
 pub mod toml;

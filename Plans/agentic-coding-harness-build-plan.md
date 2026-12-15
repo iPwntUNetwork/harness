@@ -1,8 +1,8 @@
 # Agentic Coding Harness — Build Plan
 
-> **Status:** Living plan — Phase 0 complete (all decisions confirmed 2026-12-15); **Phase 1 and Phase 2 implemented** (Rust foundation, config, sessions; Ollama native + OpenAI clients).
+> **Status:** Living plan — Phase 0 complete (all decisions confirmed 2026-12-15); **Phases 1–4 implemented** (Rust foundation, config, sessions; Ollama native + OpenAI clients; session resume context, task workspaces, promotion, clean, project locks; role policies and instruction loading).
 > **Last updated:** 2026-12-15
-> **Current phase:** Phase 2 done → next is Phase 3 (sessions wiring and workspace isolation). Detailed evidence and rationale: `Plans/phase-0-decisions.md`; raw endpoint probes: `probes/results/`; phase summaries in §10.
+> **Current phase:** Phase 4 done → next is Phase 5 (tool permissions and MCP). Detailed evidence and rationale: `Plans/phase-0-decisions.md`; raw endpoint probes: `probes/results/`; phase summaries in §10.
 > **Purpose:** Evolve this plan as decisions are made. Items labelled **Proposed** are recommendations, not confirmed requirements.
 
 ## 1. Project goal
@@ -264,11 +264,13 @@ One active Coder per session at a time (confirmed V1 simplification).
 - ✅ SHA-256 (`src/sha256.rs`, std-only, FIPS 180-4): streaming API + file/bytes helpers; FIPS vectors + million-`a` test.
 - ✅ Tests: **171 total** — 122 unit (incl. sha256 7, proc 6, workspace 16, locks 5), 2 main, 25 CLI (7 new Phase 3: dirty/untracked overlay, promotion with backup + selection + unsafe path, conflict never clobbered, non-Git cap refusal + in-place opt-in, clean confirmation, cross-directory resume confirmation, project-lock confirmation), 22 mock-server.
 
-### Phase 4 — role policies and Planner
+### Phase 4 — role policies and Planner — DONE
 
-- Load shared/role instructions with defined precedence.
-- Enforce Planner read-only project access and `Plans/`-only output.
-- Test that Planner cannot build, code-edit, or spawn.
+- ✅ `src/roles.rs`: **hard capability policy** (`RolePolicy::for_role`) — Planner: read/grep/glob/write_plan only, write scope `Plans/` only, no shell/checks/delegation/fetch; Manager: read/grep/glob/verify_diff/run_check/list_checks/delegate_coder only, no writes, checks-only shell, may delegate only to Coder; Coder: read/grep/glob/write/edit/bash/run_check/list_checks/verify_diff only, write scope = task workspace, full workspace shell, cannot spawn or write plans. `effective_tools()` intersects the configured allowlist with the hard set (config can only narrow, never widen).
+- ✅ Write-scope checks: `check_write(project_root, workspace_root, rel)` refuses absolute paths and `..` escapes; Planner only `Plans/**`; Coder only inside the task workspace; Manager never. `may_use_tool`, `may_delegate_to`, `may_run_shell`, `may_run_checks` answers for the Phase 5 gate.
+- ✅ Instruction loading with defined precedence (lowest → highest): `~/.harness/profiles/AGENTS.md` (shared) → `<project>/AGENTS.md` (project) → `~/.harness/profiles/<ROLE>.md` (role) → generated **Hard boundaries** block (runtime-enforced; cannot be edited away by a profile). `load_role_instructions()` returns sources with origins; `system_prompt()` renders them in order with a precedence header.
+- ✅ CLI: `harness roles` (per-role capabilities, configured vs effective tools, instruction sources) and `harness roles show <role> [--project DIR]` (assembled system prompt).
+- ✅ Tests: 7 unit tests in `roles.rs` (Planner/Manager/Coder boundaries, `Plans/`-only writes, allowlist cannot widen, precedence order, capability block) + 2 CLI tests. Planner cannot build (`bash`/`run_check` denied), code-edit (`write`/`edit` denied), or spawn (`delegate_coder` denied).
 
 ### Phase 5 — tool permissions and MCP
 
@@ -309,4 +311,4 @@ One active Coder per session at a time (confirmed V1 simplification).
 
 ## 12. Current next step
 
-Phases 0–3 are complete. Start **Phase 4 — role policies and Planner**: load shared/role instructions (`AGENTS.md`, `MANAGER.md`, `CODER.md`, `PLANNER.md`) with defined precedence; enforce Planner read-only project access and `Plans/`-only output; test that Planner cannot build, code-edit, or spawn.
+Phases 0–4 are complete. Start **Phase 5 — tool permissions and MCP**: implement Auto approval, Ask first, and Non-destructive modes through the runtime policy gate, including the classification table and `A` target keys; add approval persistence behavior and apply the policy to MCP tools; test denied, allowed, timeout, cancellation, and destructive-action cases.

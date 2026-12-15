@@ -10,7 +10,8 @@ Terminal-first agentic coding harness in Rust (Planner / Manager / Coder) for re
 | 1 — Rust foundation and persistent config | ✅ implemented: config, env expansion, redaction, logging, `~/.harness` layout, numbered sessions |
 | 2 — Ollama clients | ✅ implemented: native `/api/chat` + OpenAI `/v1/chat/completions` clients, streaming, tool calls, thinking stripping, error mapping, timeouts, cancellation, retries, discovery, `harness chat` |
 | 3 — sessions and workspace isolation | ✅ implemented: resume context, Git worktree + dirty/untracked overlay, non-Git copy cap + in-place opt-in, baseline/conflict detection, promotion with backup, `harness clean`, project lock |
-| 4+ — roles, permissions, MCP, modes, packaging | planned (`Plans/agentic-coding-harness-build-plan.md`) |
+| 4 — role policies and Planner | ✅ implemented: hard role capability matrix, instruction loading precedence, `harness roles` |
+| 5+ — permissions, MCP, orchestration, modes, packaging | planned (`Plans/agentic-coding-harness-build-plan.md`) |
 
 No orchestration, tool execution, or interactive loop exists yet — `harness chat` is the model-client smoke path, and `harness workspace …` is the Phase 3 workspace CLI.
 
@@ -18,7 +19,7 @@ No orchestration, tool execution, or interactive loop exists yet — `harness ch
 
 ```sh
 cargo build --release      # -> target/release/harness
-cargo test                 # 171 tests, std-only (no external crates)
+cargo test                 # 180 tests, std-only (no external crates)
 ```
 
 The crate has **no external dependencies** — std only. Model calls are executed by spawning the system **`curl`** binary (headers pass through a `0600` temp config file, never argv, so API keys do not appear in the process list). Minimum supported Rust is 1.63 (Debian 12's `rustc`); built and tested with 1.99.
@@ -27,7 +28,7 @@ The mock-server integration tests (`tests/ollama_mock.rs`, `tests/cli.rs` chat t
 
 > Sandbox note: this repo's dev sandbox cannot reach `static.rust-lang.org` or `crates.io`. `scripts/bootstrap-rust.sh` installs a Rust 1.99 toolchain from the npm registry (`@toolchain-bin/*` packages of the official rust-installer artifacts). This is a development-sandbox workaround only; on a normal Debian machine use `rustup` or distro packages.
 
-## CLI (Phases 1–3)
+## CLI (Phases 1–4)
 
 ```text
 harness [--mode auto|ask|non-destructive] [--session N] [--goal TEXT] [--yes]
@@ -36,6 +37,8 @@ harness config check            Validate config.toml; print summary (secrets red
 harness session new             Create a numbered session for the current directory
 harness session list            List saved sessions
 harness session show N          Show session metadata and recent events
+harness roles [show <role>] [--project DIR]
+                                Role capabilities, effective tools, instruction sources
 harness workspace create --session N --task NAME [--in-place]
                                 Create an isolated task workspace (Git worktree +
                                 dirty/untracked overlay, or non-Git copy; refuses
