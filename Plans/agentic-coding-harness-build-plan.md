@@ -1,8 +1,8 @@
 # Agentic Coding Harness — Build Plan
 
-> **Status:** Living plan — Phase 0 complete (all decisions confirmed 2026-12-15); **Phase 1 implemented** (Rust foundation, config, sessions).
+> **Status:** Living plan — Phase 0 complete (all decisions confirmed 2026-12-15); **Phase 1 and Phase 2 implemented** (Rust foundation, config, sessions; Ollama native + OpenAI clients).
 > **Last updated:** 2026-12-15
-> **Current phase:** Phase 1 done → next is Phase 2 (Ollama clients). Detailed evidence and rationale: `Plans/phase-0-decisions.md`; raw endpoint probes: `probes/results/`; Phase 1 summary in §10.
+> **Current phase:** Phase 2 done → next is Phase 3 (sessions wiring and workspace isolation). Detailed evidence and rationale: `Plans/phase-0-decisions.md`; raw endpoint probes: `probes/results/`; phase summaries in §10.
 > **Purpose:** Evolve this plan as decisions are made. Items labelled **Proposed** are recommendations, not confirmed requirements.
 
 ## 1. Project goal
@@ -235,10 +235,19 @@ One active Coder per session at a time (confirmed V1 simplification).
 - ✅ 73 tests (unit + CLI integration). Built/tested on Debian 12 in the dev sandbox with Rust 1.99 (toolchain bootstrapped via `scripts/bootstrap-rust.sh`); Debian 13 build verification still to do in Phase 8.
 - Note: no external crates are used (dev sandbox cannot reach crates.io); Phase 2 HTTP will shell out to `curl` or use a minimal std TCP/TLS approach — decided at Phase 2 start.
 
-### Phase 2 — Ollama clients
+### Phase 2 — Ollama clients — DONE
 
-- Implement per-agent native `/api` and OpenAI-compatible `/v1` clients with streaming-first behavior, tool calls, thinking-field stripping, error mapping, timeouts, cancellation.
-- Test against local mock servers (replaying the recorded shapes in `probes/results/`) and the remote endpoint.
+- ✅ HTTP transport (`src/http.rs`): `curl` subprocess (std-only crate), headers via `0600` temp config file (API key never in argv), body on stdin, `--dump-header` for status, line streaming, `--max-time`/`--connect-timeout`, cancellation by killing the child. Tested with >1 KB bodies (`Expect: 100-continue`), refused connections, timeouts, mid-stream drops.
+- ✅ Protocol-neutral types + two adapters (`src/client.rs`): native `/api/chat` (NDJSON, object tool args, `options.num_ctx`/`num_predict`, `message.thinking`) and OpenAI `/v1/chat/completions` (SSE `data:` … `[DONE]`, usage chunk, string tool args with fragment reassembly, `max_tokens`, `reasoning`). Tool-result messages carry `tool_name` (native) or `tool_call_id` (openai); tool-call round-trips verified in both directions.
+- ✅ Streaming is the primary path (delta callback); non-streaming retained (`chat()`).
+- ✅ Thinking: `thinking`/`reasoning` text never exposed — responses carry only `thought: bool` + `thought_chars`; CLI prints a single `[thinking…]` signal and a length note. Verified: no reasoning text in output/Debug.
+- ✅ Error mapping: 404 → `ModelNotFound` (fail fast), 400 "does not support tools" → `ToolsUnsupported` (fail fast), 401/403 → `Auth`, 429/5xx → `Server` (retryable), connect/DNS/TLS/dropped stream → `Network` (retryable), timeout → `Timeout` (retryable), `Cancelled`; curl usage/local-I/O → `Client` (non-retryable).
+- ✅ `RetryPolicy` exponential backoff (default 2 retries, 1s→2s capped 15s), only retryable errors, cancellation checked between attempts; streaming retries only before any output.
+- ✅ `finish_reason`/`done_reason = length` → `was_truncated()` + CLI warning.
+- ✅ Discovery: native `/api/tags` + `/api/show` capabilities (`tools` check), OpenAI `/v1/models`. `ModelClient::from_agent` / `request_for_agent` factory from agent config; `[general].request_timeout_seconds` is the fallback timeout for agents without their own.
+- ✅ CLI: `harness chat <role> <message> [--system TEXT] [--no-stream] [--json] [--demo-tool] [--max-retries N]` — streamed output, retry notices, truncation warning, thinking length note, tool-call display, redaction; exits non-zero with the mapped error (fail-fast for 404/tools).
+- ✅ Tests: 130 total — 88 unit, 22 mock-server integration tests (`tests/ollama_mock.rs`; `tests/mock_server.py` + `tests/common/` + `tests/fixtures/mock/` replay the recorded probe shapes), 18 CLI tests (including `chat` over both protocols, retries, 404 fail-fast, thinking stripping, secret redaction).
+- ✅ Live endpoint: `probes/phase2_smoke.py` runs the compiled binary against the real endpoint via `.github/workflows/phase2-smoke.yml` (dev sandbox cannot POST to the tailnet host); results in `probes/results/phase2_smoke.txt`.
 
 ### Phase 3 — sessions and workspace isolation
 
@@ -291,4 +300,4 @@ One active Coder per session at a time (confirmed V1 simplification).
 
 ## 12. Current next step
 
-Phase 0 and Phase 1 are complete. Start **Phase 2 — Ollama clients**: native `/api/chat` and OpenAI `/v1/chat/completions` adapters with streaming, tool calls, thinking-field stripping, `num_ctx`, error mapping, timeouts and cancellation (contract in `Plans/phase-0-decisions.md` §A; recorded response shapes in `probes/results/` for mocks).
+Phase 0, Phase 1 and Phase 2 are complete. Start **Phase 3 — sessions and workspace isolation**: numbered sessions with `/session <number>` (including the cross-directory confirmation flow), recording launch directory + resume context, Git worktree tasks with dirty/untracked overlay and the non-Git fallback (2 GB / 50k files cap, refuse above), conflicts and pre-existing changes preserved, workspace retention, `harness clean`.

@@ -336,6 +336,12 @@ fn chat_openai_json_output_via_cli() {
     let body = common::req_json(&reqs[0]);
     assert_eq!(body.get("stream").unwrap().as_bool(), Some(true));
     assert_eq!(body.get("max_tokens").unwrap().as_i64(), Some(64));
+    // Streaming on the OpenAI surface asks for the usage chunk so token
+    // counts are populated (verified against the live endpoint).
+    assert_eq!(
+        body.get("stream_options").unwrap().get("include_usage").unwrap().as_bool(),
+        Some(true)
+    );
     fs::remove_dir_all(&home).ok();
     fs::remove_dir_all(&proj).ok();
 }

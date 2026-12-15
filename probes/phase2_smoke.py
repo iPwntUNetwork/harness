@@ -116,6 +116,8 @@ def main() -> int:
     if parsed:
         check("openai stream has content", bool(parsed.get("content")), repr(parsed.get("content"))[:80])
         check("openai finish_reason present", bool(parsed.get("finish_reason")), str(parsed.get("finish_reason")))
+        check("openai stream reports token usage", int(parsed.get("prompt_tokens") or 0) > 0,
+              f"{parsed.get('prompt_tokens')} in / {parsed.get('completion_tokens')} out")
 
     # 3. thinking model: no reasoning text in the output
     r = run_chat(home, ["planner", "What is 17 * 23? Answer with just the number."])

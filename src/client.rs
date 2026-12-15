@@ -520,6 +520,14 @@ fn openai_request_body(req: &ChatRequest, stream: bool) -> Json {
         ("messages", Json::Arr(messages)),
         ("stream", Json::bool(stream)),
     ];
+    if stream {
+        // Ask for the final usage-only chunk (verified in Phase 0 probes:
+        // the server sends `choices: []` + `usage` when this is set).
+        body.push((
+            "stream_options",
+            Json::obj(vec![("include_usage", Json::bool(true))]),
+        ));
+    }
     if !req.tools.is_empty() {
         body.push(("tools", tools_json(&req.tools)));
     }
@@ -1645,6 +1653,13 @@ mod tests {
         assert_eq!(
             body.get("response_format").unwrap().get("type").unwrap().as_str(),
             Some("json_object")
+        );
+        // Streaming requests ask for the usage chunk; non-streaming does not.
+        assert!(body.get("stream_options").is_none());
+        let stream_body = openai_request_body(&req, true);
+        assert_eq!(
+            stream_body.get("stream_options").unwrap().get("include_usage").unwrap().as_bool(),
+            Some(true)
         );
         let msgs = body.get("messages").unwrap().as_arr().unwrap();
         let tc = &msgs[1].get("tool_calls").unwrap().as_arr().unwrap()[0];
