@@ -1,0 +1,88 @@
+name: release
+
+# Build the release artifact on push of a version tag (v*) or on demand,
+# run the test suite, verify the binary's glibc requirements, and attach the
+# tarball + checksum to a GitHub Release.
+#
+# The crate has zero external dependencies, so this needs no crates.io access.
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'release tag (e.g. v0.1.0); required for workflow_dispatch'
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain info
+        run: |
+          rustc --version
+          cargo --version
+          ldd --version | head -1
+
+      - name: Test suite
+        run: cargo test --offline
+
+      - name: Build release artifact
+        run: scripts/build-release.sh --out dist --skip-tests
+
+      - name: Verify binary runs and report glibc requirements
+        run: |
+          ./target/release/harness --version
+          echo "--- required GLIBC symbols (max) ---"
+          objdump -T target/release/harness | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -3
+          echo "--- ldd ---"
+          ldd target/release/harness
+
+      - name: Smoke test the installed binary
+        run: |
+          scripts/install.sh --bindir "$RUNNER_TEMP/bin" --from-tarball "$(ls dist/harness-*.tar.gz | head -1)"
+          export PATH="$RUNNER_TEMP/bin:$PATH"
+          export HARNESS_HOME="$RUNNER_TEMP/harness-home"
+          mkdir -p "$RUNNER_TEMP/proj" && cd "$RUNNER_TEMP/proj"
+          harness init
+          harness config check
+          harness --version
+          # Scripted REPL session: help/status/quit (no network, no model).
+          printf '/help\n/status\n/quit\n' | harness --repl
+          # Session + workspace plumbing against a temporary git repo.
+          git init -q . && git config user.email t@example.test && git config user.name test
+          echo hi > a.txt && git add -A && git commit -qm init
+          harness session new
+          harness workspace create --session 1 --task smoke --yes
+          harness workspace changes --session 1 --task smoke
+          harness workspace show --session 1 --task smoke
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+        run: |
+          TAG="${GITHUB_REF#refs/tags/}"
+          if [ -z "$TAG" ] || [ "$GITHUB_REF" = "$TAG" ]; then TAG="$INPUT_TAG"; fi
+          [ -n "$TAG" ] || { echo "no release tag resolved" >&2; exit 1; }
+          echo "release tag: $TAG"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/harness-*.tar.gz dist/harness-*.tar.gz.sha256 --clobber
+          else
+            gh release create "$TAG" dist/harness-*.tar.gz dist/harness-*.tar.gz.sha256 \
+              --title "harness $TAG" \
+              --notes "Release binary for Debian 12/13 (x86_64, glibc >= 2.34). Install with scripts/install.sh or extract the tarball."
+          fi

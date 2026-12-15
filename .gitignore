@@ -8,3 +8,6 @@
 # Editor / OS noise
 *.swp
 .DS_Store
+
+# Release artifacts (built by scripts/build-release.sh / CI)
+/dist

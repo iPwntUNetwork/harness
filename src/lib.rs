@@ -23,6 +23,7 @@ pub mod redact;
 pub mod repl;
 pub mod roles;
 pub mod session;
+pub mod skills;
 pub mod sha256;
 pub mod toml;
 pub mod tools;

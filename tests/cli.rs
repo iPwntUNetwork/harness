@@ -1385,3 +1385,82 @@ fn repl_ignore_then_sends_text_to_manager_with_mock() {
     fs::remove_dir_all(&home).ok();
     fs::remove_dir_all(&proj).ok();
 }
+
+// ---------------------------------------------------------------------------
+// Phase 8: skills list/show + release packaging smoke checks
+// ---------------------------------------------------------------------------
+
+#[test]
+fn skills_list_and_show_command() {
+    let home = fresh_home("skills");
+    let proj = project_dir("skills");
+    assert!(run(&home, &proj, &["init"]).status.success());
+    // Empty by default.
+    let out = run(&home, &proj, &["skills"]);
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    assert!(stdout(&out).contains("no skills installed"), "{}", stdout(&out));
+    // Install one skill with front matter and one with extra files.
+    fs::create_dir_all(home.join("Skills/refactor")).unwrap();
+    fs::write(
+        home.join("Skills/refactor/SKILL.md"),
+        "---\ndescription: Safe refactoring checklist\n---\n# Refactor\n\nSteps.\n",
+    )
+    .unwrap();
+    fs::create_dir_all(home.join("Skills/deploy")).unwrap();
+    fs::write(
+        home.join("Skills/deploy/SKILL.md"),
+        "# Deploy\n\nRun the release checklist.\n",
+    )
+    .unwrap();
+    fs::write(home.join("Skills/deploy/run.sh"), "#!/bin/sh\necho hi\n").unwrap();
+    let out = run(&home, &proj, &["skills"]);
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    let s = stdout(&out);
+    assert!(s.contains("skill: deploy"), "{s}");
+    assert!(s.contains("Run the release checklist."), "{s}");
+    assert!(s.contains("[scripts]"), "{s}");
+    assert!(s.contains("skill: refactor"), "{s}");
+    assert!(s.contains("Safe refactoring checklist"), "{s}");
+    // show prints the markdown.
+    let out = run(&home, &proj, &["skills", "show", "refactor"]);
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    assert!(stdout(&out).contains("# Refactor"), "{}", stdout(&out));
+    // Unknown skill fails cleanly.
+    let out = run(&home, &proj, &["skills", "show", "nope"]);
+    assert!(!out.status.success());
+    // The skills catalog appears in the assembled role prompt (after the role
+    // profile, before the hard-boundaries block).
+    let out = run(&home, &proj, &["roles", "show", "coder"]);
+    let s = stdout(&out);
+    let i_skills = s.find("Available skills").expect("skills block in prompt");
+    let i_hard = s.find("Hard boundaries").unwrap();
+    assert!(i_skills < i_hard, "{s}");
+    assert!(s.contains("`refactor`: Safe refactoring checklist"), "{s}");
+    fs::remove_dir_all(&home).ok();
+    fs::remove_dir_all(&proj).ok();
+}
+
+#[test]
+fn release_scripts_are_present_and_wellformed() {
+    // The release/install scripts exist, are executable and pass `bash -n`.
+    for rel in ["scripts/build-release.sh", "scripts/install.sh"] {
+        let p = Path::new(env!("CARGO_MANIFEST_DIR")).join(rel);
+        assert!(p.is_file(), "missing {rel}");
+        let meta = fs::metadata(&p).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        assert!(meta.permissions().mode() & 0o111 != 0, "{rel} is not executable");
+        let out = Command::new("bash")
+            .args(["-n", &p.display().to_string()])
+            .output()
+            .expect("bash -n");
+        assert!(out.status.success(), "{}: {}", rel, String::from_utf8_lossy(&out.stderr));
+    }
+    let wf = Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows/release.yml");
+    assert!(wf.is_file(), "missing release workflow");
+    let doc = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/user-guide.md");
+    assert!(doc.is_file(), "missing docs/user-guide.md");
+    let text = fs::read_to_string(&doc).unwrap();
+    for topic in ["Install", "Configuration and `.env`", "Endpoint profiles", "Roles and instructions", "Permissions", "Sessions", "Skills", "MCP servers", "Task workspaces, promotion, recovery", "Interactive commands", "Known limitations"] {
+        assert!(text.contains(topic), "user guide missing section: {topic}");
+    }
+}
