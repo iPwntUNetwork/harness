@@ -1,0 +1,17 @@
+{
+  "model": "mistral:7b",
+  "created_at": "2026-12-15T04:21:39.000000Z",
+  "message": {
+    "role": "assistant",
+    "content": " Pong! (This is a reference"
+  },
+  "done": true,
+  "done_reason": "length",
+  "total_duration": 224543583,
+  "load_duration": 16542208,
+  "prompt_eval_count": 13,
+  "prompt_eval_cached_count": 12,
+  "prompt_eval_duration": 33920000,
+  "eval_count": 8,
+  "eval_duration": 162657000
+}

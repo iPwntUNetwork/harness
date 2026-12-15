@@ -1,0 +1,83 @@
+{
+  "object": "list",
+  "data": [
+    {
+      "id": "neuraldaredevil-8b-abliterated:latest",
+      "object": "model",
+      "created": 1797307281,
+      "owned_by": "library"
+    },
+    {
+      "id": "whiterabbitneo-v3-7b:latest",
+      "object": "model",
+      "created": 1797307281,
+      "owned_by": "library"
+    },
+    {
+      "id": "hf.co/QuantFactory/NeuralDaredevil-8B-abliterated-GGUF:Q4_K_M",
+      "object": "model",
+      "created": 1797307281,
+      "owned_by": "library"
+    },
+    {
+      "id": "WhiteRabbitNeo/WhiteRabbitNeo-V3-7B:latest",
+      "object": "model",
+      "created": 1797307281,
+      "owned_by": "library"
+    },
+    {
+      "id": "krave-coder:latest",
+      "object": "model",
+      "created": 1797307281,
+      "owned_by": "library"
+    },
+    {
+      "id": "proteus-devstral:latest",
+      "object": "model",
+      "created": 1797307281,
+      "owned_by": "library"
+    },
+    {
+      "id": "huihui_ai/qwen3-abliterated:14b",
+      "object": "model",
+      "created": 1797307281,
+      "owned_by": "library"
+    },
+    {
+      "id": "devstral:24b",
+      "object": "model",
+      "created": 1797307281,
+      "owned_by": "library"
+    },
+    {
+      "id": "qwen3:30b",
+      "object": "model",
+      "created": 1797307281,
+      "owned_by": "library"
+    },
+    {
+      "id": "mistral:7b",
+      "object": "model",
+      "created": 1797307281,
+      "owned_by": "library"
+    },
+    {
+      "id": "llama2-uncensored:latest",
+      "object": "model",
+      "created": 1797307281,
+      "owned_by": "library"
+    },
+    {
+      "id": "qwen3-coder:30b",
+      "object": "model",
+      "created": 1797307281,
+      "owned_by": "library"
+    },
+    {
+      "id": "dolphin-mistral:latest",
+      "object": "model",
+      "created": 1797307281,
+      "owned_by": "library"
+    }
+  ]
+}

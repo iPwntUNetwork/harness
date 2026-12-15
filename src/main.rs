@@ -12,6 +12,9 @@
 //! Later phases add the interactive prompt loop, `/goal`, `/grind`, `/session`,
 //! role orchestration, workspace isolation and the model clients.
 
+use harness::client::{
+    ChatError, ChatMessage, ModelClient, RetryPolicy, StreamEvent, ToolDef,
+};
 use harness::config::Config;
 use harness::envfile::{load_env_file, PermPolicy};
 use harness::error::{HarnessError, Result};
@@ -98,6 +101,7 @@ fn run() -> Result<()> {
         "init" => cmd_init(&rt),
         "config" => cmd_config(&mut rt, &args[1..]),
         "session" => cmd_session(&mut rt, &args[1..]),
+        "chat" => cmd_chat(&mut rt, &args[1..]),
         first if first.starts_with('-') => cmd_start(&mut rt, &args),
         other => Err(HarnessError::other(format!(
             "unknown command '{other}' (try: harness help)"
@@ -116,6 +120,12 @@ USAGE:
     harness session new             Create a numbered session for the current directory
     harness session list            List saved sessions
     harness session show N          Show session metadata and recent events
+    harness chat <role> <message>   Send a prompt to an agent's model (streamed)
+                                    --system TEXT   prepend a system message
+                                    --no-stream     use the non-streaming call
+                                    --json          print the result as JSON
+                                    --demo-tool     include a sample get_weather tool definition
+                                    --max-retries N retry transient failures (default 2)
     harness version                 Print version
 
 ENVIRONMENT:
@@ -449,6 +459,288 @@ fn cmd_start(rt: &mut Runtime, args: &[String]) -> Result<()> {
         ],
     );
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// chat (Phase 2: model client smoke path — no tools yet)
+// ---------------------------------------------------------------------------
+
+fn cmd_chat(rt: &mut Runtime, args: &[String]) -> Result<()> {
+    let mut role: Option<Role> = None;
+    let mut system: Option<String> = None;
+    let mut stream = true;
+    let mut json_out = false;
+    let mut demo_tool = false;
+    let mut max_retries: u32 = 2;
+    let mut parts: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--system" => {
+                let v = args
+                    .get(i + 1)
+                    .ok_or_else(|| HarnessError::other("--system needs a text value"))?;
+                system = Some(v.clone());
+                i += 2;
+            }
+            "--no-stream" => {
+                stream = false;
+                i += 1;
+            }
+            "--json" => {
+                json_out = true;
+                i += 1;
+            }
+            "--demo-tool" => {
+                demo_tool = true;
+                i += 1;
+            }
+            "--max-retries" => {
+                let v = args
+                    .get(i + 1)
+                    .ok_or_else(|| HarnessError::other("--max-retries needs a number"))?;
+                max_retries = v
+                    .parse()
+                    .map_err(|_| HarnessError::other("--max-retries must be a number"))?;
+                i += 2;
+            }
+            other if other.starts_with("--") => {
+                return Err(HarnessError::other(format!(
+                    "unknown option '{other}' for chat (try: harness help)"
+                )));
+            }
+            word => {
+                if role.is_none() {
+                    role = Some(word.parse()?);
+                } else {
+                    parts.push(word.to_string());
+                }
+                i += 1;
+            }
+        }
+    }
+    let role = role.ok_or_else(|| {
+        HarnessError::other("usage: harness chat <planner|manager|coder> <message> [--system TEXT] [--no-stream] [--json]")
+    })?;
+    if parts.is_empty() {
+        return Err(HarnessError::other(
+            "chat needs a message: harness chat <role> <message>",
+        ));
+    }
+    let prompt = parts.join(" ");
+
+    let cfg = Config::load(&rt.paths.config_file(), &rt.env)?;
+    register_config_secrets(&cfg, &mut rt.redactor);
+    let agent = cfg.agent(role);
+    if !agent.effective_enabled() {
+        return Err(HarnessError::other(format!(
+            "agent '{}' is not configured or disabled (set agents.{}.base_url and model in {})",
+            role.key(),
+            role.key(),
+            rt.paths.config_file().display()
+        )));
+    }
+    let client = ModelClient::from_agent(agent).ok_or_else(|| {
+        HarnessError::other(format!("agent '{}' has no usable model configuration", role.key()))
+    })?;
+    let mut messages = Vec::new();
+    if let Some(sys) = system {
+        messages.push(ChatMessage::system(sys));
+    }
+    messages.push(ChatMessage::user(prompt.clone()));
+    let mut tools = Vec::new();
+    if demo_tool {
+        // A single sample tool, used by the Phase 2 live smoke test to verify
+        // tool-call parsing on both wire protocols. Tool execution (the
+        // permission-gated dispatcher) arrives in Phase 5.
+        tools.push(ToolDef {
+            name: "get_weather".into(),
+            description: "Get the current weather for a city".into(),
+            parameters: Json::obj(vec![
+                ("type", Json::str("object")),
+                (
+                    "properties",
+                    Json::obj(vec![
+                        (
+                            "city",
+                            Json::obj(vec![
+                                ("type", Json::str("string")),
+                                ("description", Json::str("City name, e.g. Melbourne")),
+                            ]),
+                        ),
+                    ]),
+                ),
+                ("required", Json::Arr(vec![Json::str("city")])),
+            ]),
+        });
+    }
+    let req = ModelClient::request_for_agent(agent, messages, tools)
+        .ok_or_else(|| HarnessError::other("agent has no model"))?;
+
+    let policy = RetryPolicy {
+        max_retries,
+        ..RetryPolicy::default()
+    };
+
+    let started = std::time::Instant::now();
+    let mut streamed_text = String::new();
+    let mut thinking_noted = false;
+
+    let result: std::result::Result<harness::client::ChatResponse, ChatError> = if stream {
+        // Streaming with "retry only before any output" semantics.
+        let mut attempt: u32 = 0;
+        loop {
+            let mut got_output = false;
+            let mut on_event = |ev: &StreamEvent| -> bool {
+                match ev {
+                    StreamEvent::Content(text) => {
+                        if !got_output && !json_out {
+                            if thinking_noted {
+                                // The [thinking…] signal went to stderr; put
+                                // the answer on its own stdout line anyway.
+                                let _ = std::io::Write::flush(&mut std::io::stdout());
+                            }
+                            print!("[{}] ", role.key());
+                            use std::io::Write as _;
+                            let _ = std::io::stdout().flush();
+                        }
+                        got_output = true;
+                        streamed_text.push_str(text);
+                        if !json_out {
+                            print!("{text}");
+                            use std::io::Write as _;
+                            let _ = std::io::stdout().flush();
+                        }
+                        true
+                    }
+                    StreamEvent::Thinking { chars: _ } => {
+                        // Private reasoning text is never shown; one quiet
+                        // signal while the model is still thinking.
+                        if !thinking_noted && !json_out {
+                            thinking_noted = true;
+                            eprint!("[thinking…]");
+                        }
+                        got_output = true;
+                        true
+                    }
+                    StreamEvent::ToolCall(tc) => {
+                        got_output = true;
+                        if !json_out {
+                            println!("\n[tool call] {} {}", tc.name, tc.arguments.to_string_compact());
+                        }
+                        true
+                    }
+                    StreamEvent::Done(_) => true,
+                }
+            };
+            match client.chat_stream(&req, &mut on_event) {
+                Ok(r) => break Ok(r),
+                Err(e) => {
+                    if got_output || !e.is_retryable() || attempt >= policy.max_retries {
+                        break Err(e);
+                    }
+                    attempt += 1;
+                    let delay = policy.delay_for(attempt);
+                    eprintln!(
+                        "harness: retry {attempt}/{} after {} ms: {}",
+                        policy.max_retries, delay, e
+                    );
+                    if delay > 0 {
+                        std::thread::sleep(std::time::Duration::from_millis(delay));
+                    }
+                    streamed_text.clear();
+                }
+            }
+        }
+    } else {
+        ModelClient::with_retry(
+            &policy,
+            || client.chat(&req),
+            || false,
+            |attempt, delay, e| {
+                eprintln!(
+                    "harness: retry {attempt}/{} after {} ms: {}",
+                    policy.max_retries, delay, e
+                );
+            },
+        )
+    };
+    let elapsed = started.elapsed();
+
+    match result {
+        Ok(resp) => {
+            if json_out {
+                let out = Json::obj(vec![
+                    ("role", Json::str(role.key())),
+                    ("model", Json::str(&resp.model)),
+                    ("content", Json::str(&resp.content)),
+                    ("finish_reason", Json::str(&resp.finish_reason)),
+                    ("truncated", Json::bool(resp.was_truncated())),
+                    ("thought", Json::bool(resp.thought)),
+                    ("thought_chars", Json::uint(resp.thought_chars)),
+                    ("tool_calls", Json::Arr(resp.tool_calls.iter().map(|tc| {
+                        Json::obj(vec![
+                            ("id", Json::str(&tc.id)),
+                            ("name", Json::str(&tc.name)),
+                            ("arguments", tc.arguments.clone()),
+                        ])
+                    }).collect())),
+                    ("prompt_tokens", Json::uint(resp.usage.prompt_tokens as usize)),
+                    ("completion_tokens", Json::uint(resp.usage.completion_tokens as usize)),
+                    ("elapsed_ms", Json::uint(elapsed.as_millis() as usize)),
+                ]);
+                // Redact any secret that a model might have echoed back.
+                println!("{}", rt.redactor.redact(&out.to_string_compact()));
+            } else {
+                if !stream {
+                    println!("[{}] {}", role.key(), resp.content);
+                } else {
+                    println!();
+                }
+                println!(
+                    "model: {}  finish: {}  tokens: {} in / {} out  elapsed: {:.1}s",
+                    resp.model,
+                    resp.finish_reason,
+                    resp.usage.prompt_tokens,
+                    resp.usage.completion_tokens,
+                    elapsed.as_secs_f64()
+                );
+            }
+            if resp.thought && !json_out {
+                println!(
+                    "note: private reasoning omitted ({} chars)",
+                    resp.thought_chars
+                );
+            }
+            if resp.was_truncated() {
+                eprintln!(
+                    "warning: output was truncated (finish_reason=length) — raise max_output_tokens to get the full answer"
+                );
+            }
+            for tc in &resp.tool_calls {
+                eprintln!(
+                    "tool call requested: {} {} (tool execution lands in Phase 5)",
+                    tc.name,
+                    tc.arguments.to_string_compact()
+                );
+            }
+            rt.log.info(
+                "chat.ok",
+                vec![
+                    ("role", Json::str(role.key())),
+                    ("model", Json::str(&resp.model)),
+                    ("finish", Json::str(&resp.finish_reason)),
+                    ("elapsed_ms", Json::uint(elapsed.as_millis() as usize)),
+                ],
+            );
+            Ok(())
+        }
+        Err(e) => {
+            let msg = format!("{}: {e}", role.key());
+            rt.log.warn("chat.error", vec![("error", Json::str(&rt.redactor.redact(&msg)))]);
+            Err(HarnessError::other(rt.redactor.redact(&msg)))
+        }
+    }
 }
 
 #[cfg(test)]

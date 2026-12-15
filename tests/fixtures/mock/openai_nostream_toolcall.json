@@ -1,0 +1,36 @@
+{
+  "id": "chatcmpl-1",
+  "object": "chat.completion",
+  "created": 1797308498,
+  "model": "mistral:7b",
+  "system_fingerprint": "fp_ollama",
+  "usage": {
+    "prompt_tokens": 95,
+    "prompt_tokens_details": {
+      "cached_tokens": 0
+    },
+    "completion_tokens": 24,
+    "total_tokens": 119
+  },
+  "choices": [
+    {
+      "index": 0,
+      "finish_reason": "tool_calls",
+      "message": {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+          {
+            "id": "call_ym88sjww",
+            "index": 0,
+            "type": "function",
+            "function": {
+              "name": "get_weather",
+              "arguments": "{\"city\": \"Melbourne, Australia\"}"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

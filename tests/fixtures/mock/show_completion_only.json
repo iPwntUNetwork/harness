@@ -1,0 +1,15 @@
+{
+  "capabilities": [
+    "completion"
+  ],
+  "details": {
+    "parent_model": "",
+    "format": "gguf",
+    "family": "llama",
+    "families": [
+      "llama"
+    ],
+    "parameter_size": "7.2B",
+    "quantization_level": "Q4_K_M"
+  }
+}
