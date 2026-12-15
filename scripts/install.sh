@@ -5,10 +5,10 @@
 #   scripts/install.sh [--bindir DIR] [--from-tarball FILE] [--binary FILE]
 #
 # Modes:
-#   1. From a local tarball:   scripts/install.sh --from-tarball dist/harness-v0.1.0-x86_64-unknown-linux-gnu.tar.gz
+#   1. From a local tarball:   scripts/install.sh --from-tarball dist/harness-v0.1.1-x86_64-unknown-linux-gnu.tar.gz
 #   2. From a local binary:    scripts/install.sh --binary target/release/harness
-#   3. Download a release:     HARNESS_RELEASE=v0.1.0 scripts/install.sh
-#      (downloads harness-v0.1.0-x86_64-unknown-linux-gnu.tar.gz + .sha256 from
+#   3. Download a release:     HARNESS_RELEASE=v0.1.1 scripts/install.sh
+#      (downloads harness-v0.1.1-x86_64-unknown-linux-gnu.tar.gz + .sha256 from
 #       GitHub Releases via curl, verifies the checksum, then installs)
 #
 # Default install dir: ~/.local/bin (override with --bindir or HARNESS_BINDIR).
