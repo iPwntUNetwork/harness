@@ -21,6 +21,10 @@ Terminal-first agentic coding harness in Rust (Planner / Manager / Coder) for re
 ## Install
 
 ```sh
+# One-step from source (installs missing prerequisites + rustup, clones, builds, installs to ~/.local/bin):
+curl -fsSL https://raw.githubusercontent.com/iPwntUNetwork/harness/main/scripts/install-from-source.sh | bash
+# ...or pin a release / branch:
+curl -fsSL https://raw.githubusercontent.com/iPwntUNetwork/harness/main/scripts/install-from-source.sh | bash -s -- --version v0.1.1
 # From a GitHub Release (downloads the tarball + .sha256, verifies, installs to ~/.local/bin):
 HARNESS_RELEASE=v0.1.1 scripts/install.sh
 # From a tarball you built locally:
@@ -28,6 +32,8 @@ scripts/install.sh --from-tarball dist/harness-v0.1.1-x86_64-unknown-linux-gnu.t
 # From a local binary:
 scripts/install.sh --binary target/release/harness
 ```
+
+`scripts/install-from-source.sh` automates the full build-from-source flow: it checks `git`, `curl`, `python3` and a C compiler (installing the missing ones via `apt-get`, `--skip-deps` to skip), installs Rust via rustup if `cargo` is missing (requires ≥ 1.63), clones the repo into a temp directory, builds the release binary and installs it to `~/.local/bin` (`--bindir DIR` / `HARNESS_BINDIR`). Options: `--version TAG` (default: latest GitHub release), `--branch NAME`, `--repo URL`, `--src-dir DIR`, `--keep-src`. It never touches `~/.harness`; run `harness init` afterwards.
 
 The release tarball (`dist/harness-v<ver>-x86_64-unknown-linux-gnu.tar.gz`) contains the static-ish binary, README and `INSTALL.txt`. Built on Debian 12 it requires **glibc ≥ 2.34** (Debian 12 has 2.36, Debian 13 has 2.41) and the system `curl`. CI (`.github/workflows/release.yml`) runs the tests, builds the artifact, checks `objdump -T … | grep GLIBC_` and smoke-tests the installed binary; pushing a `v*` tag publishes a GitHub Release with the tarball + checksum.
 

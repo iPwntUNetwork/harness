@@ -21,6 +21,17 @@ Terminal-first agentic coding harness for remote Ollama endpoints (Planner / Man
 
 ## Install
 
+### One-step build from source (recommended)
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/iPwntUNetwork/harness/main/scripts/install-from-source.sh | bash
+# pin a release tag or a branch:
+curl -fsSL https://raw.githubusercontent.com/iPwntUNetwork/harness/main/scripts/install-from-source.sh \
+  | bash -s -- --version v0.1.1
+```
+
+`scripts/install-from-source.sh` checks prerequisites (`git`, `curl`, `python3`, a C compiler) and installs any missing ones with `apt-get` (`--skip-deps` to disable), installs Rust via rustup when `cargo` is absent (needs ≥ 1.63), clones the repository into a temp dir, runs `cargo build --release` and installs the binary to `~/.local/bin`. Options: `--version TAG` (default: latest GitHub release), `--branch NAME`, `--bindir DIR`, `--repo URL`, `--src-dir DIR`, `--keep-src`. Always run it from a trusted checkout/URL; it never touches `~/.harness`.
+
 ### From a release artifact
 
 ```sh
