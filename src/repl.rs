@@ -103,6 +103,10 @@ pub struct Repl {
     pending: std::collections::VecDeque<String>,
     /// `/quit` arrived during a run: end the loop after the run returns.
     quit_requested: bool,
+    /// Optional TUI event sink (`crate::tui`). When set, streamed text and
+    /// approval prompts are forwarded as TUI events; approval answers arrive
+    /// as command lines (`y` / `n` / `a` / `/cancel`) from the TUI modal.
+    tui: Option<mpsc::Sender<crate::tui::TuiEvent>>,
 }
 
 impl Repl {
@@ -137,7 +141,15 @@ impl Repl {
             control_rx: None,
             pending: std::collections::VecDeque::new(),
             quit_requested: false,
+            tui: None,
         }
+    }
+
+    /// Attach a TUI event sink. Streamed assistant text and approval prompts
+    /// are forwarded as `TuiEvent`s and approvals are answered through the
+    /// command channel by the TUI's modal.
+    pub fn set_tui_sink(&mut self, tx: mpsc::Sender<crate::tui::TuiEvent>) {
+        self.tui = Some(tx);
     }
 
     /// Run the loop with commands arriving on a channel (interactive stdin
@@ -181,6 +193,13 @@ impl Repl {
                 Some(LoopEnd::Quit) => return Ok(LoopEnd::Quit),
                 Some(LoopEnd::Eof) => return Ok(LoopEnd::Eof),
                 None => {}
+            }
+            if let Some(tx) = &self.tui {
+                // `/mode` and `/session` may have changed the header.
+                let _ = tx.send(crate::tui::TuiEvent::Meta {
+                    session: Some(self.session_id),
+                    mode: Some(self.mode.key().to_string()),
+                });
             }
         }
     }
@@ -239,6 +258,61 @@ impl Repl {
         }
     }
 
+    /// TUI approval path: forward the prompt to the TUI modal and wait for
+    /// the answer line (`y` / `n` / `a` or `/cancel`) to arrive on the command
+    /// channel. Lines that are not answers are queued for after the run.
+    /// Returns `No` on cancel / deadline / EOF.
+    fn prompt_approval_tui(
+        &mut self,
+        prompt: &crate::agent::ApprovalPrompt,
+        out: &mut dyn Write,
+    ) -> Answer {
+        if let Some(tx) = &self.tui {
+            let _ = tx.send(crate::tui::TuiEvent::Approval(prompt.clone()));
+        }
+        loop {
+            if self.cancel.is_cancelled() || self.cancel.expired() {
+                return Answer::No;
+            }
+            let (line, from_pending) = match self.pending.pop_front() {
+                Some(l) => (l, true),
+                None => {
+                    let Some(rx) = self.control_rx.as_ref() else {
+                        return Answer::No;
+                    };
+                    match rx.recv_timeout(Duration::from_millis(100)) {
+                        Ok(l) => (l, false),
+                        Err(RecvTimeoutError::Timeout) => continue,
+                        Err(RecvTimeoutError::Disconnected) => return Answer::No,
+                    }
+                }
+            };
+            let t = line.trim();
+            if t == "/cancel" {
+                if !self.cancel.is_cancelled() {
+                    self.cancel.cancel();
+                }
+                let _ = writeln!(out, "[cancel] denied at approval prompt");
+                return Answer::No;
+            }
+            if t == "/quit" || t == "/exit" {
+                self.pending.push_back("/quit".to_string());
+                return Answer::No;
+            }
+            if let Some(a) = Answer::parse(t) {
+                if a == Answer::Always && !prompt.can_always {
+                    let _ = writeln!(out, "'always' is not offered for {} actions", prompt.class);
+                    continue;
+                }
+                return a;
+            }
+            if !from_pending && !t.is_empty() {
+                // Typed while the run was in flight: handle it after the run.
+                self.pending.push_back(t.to_string());
+            }
+        }
+    }
+
     /// Next input line for an in-flight prompt: buffered lines first, then
     /// the command channel (None on EOF / no channel).
     fn next_input_line(&mut self) -> Option<String> {
@@ -275,7 +349,7 @@ impl Repl {
                     let _ = out.flush();
                 }
                 "/quit" | "/exit" => {
-                    if self.options.interactive {
+                    if self.options.interactive || self.tui.is_some() {
                         // Typed at a terminal while work is running: stop the
                         // run, then leave.
                         self.cancel.cancel();
@@ -718,23 +792,32 @@ impl Repl {
                         render_event(&kind, &fields, out, true);
                     }
                 }
-                Ok(UiMsg::Delta { text, .. }) => {
+                Ok(UiMsg::Delta { role, text }) => {
                     if !self.options.json {
-                        let _ = write!(out, "{text}");
-                        let _ = out.flush();
+                        if let Some(tx) = &self.tui {
+                            let _ = tx.send(crate::tui::TuiEvent::Delta { role, text });
+                        } else {
+                            let _ = write!(out, "{text}");
+                            let _ = out.flush();
+                        }
                     }
                     waiting_printed = false;
                 }
                 Ok(UiMsg::Approve { prompt, reply }) => {
-                    let _ = writeln!(out);
                     let answer = if self.options.auto_yes {
                         Answer::Yes
+                    } else if self.tui.is_some() && !self.options.json {
+                        // Full-screen TUI: the modal takes the answer keys and
+                        // sends `y`/`n`/`a`/`/cancel` on the command channel.
+                        self.prompt_approval_tui(&prompt, out)
                     } else if self.control_rx.is_some() && !self.options.json {
                         // The stdin reader thread owns stdin while the REPL
                         // runs; read the answer from the command channel so
                         // prompting never blocks on a held stdin lock.
+                        let _ = writeln!(out);
                         self.prompt_approval(&prompt, out)
                     } else {
+                        let _ = writeln!(out);
                         approve_interactive(&prompt, false, self.options.json)
                     };
                     let _ = reply.send(answer);
@@ -745,7 +828,7 @@ impl Repl {
                 Err(RecvTimeoutError::Timeout) => {
                     // While waiting: show elapsed time and honour /cancel /
                     // deadline even when the model is silent.
-                    if !self.options.json && self.options.interactive {
+                    if !self.options.json && self.options.interactive && self.tui.is_none() {
                         if !waiting_printed || last_tick.elapsed() >= Duration::from_secs(5) {
                             let _ = write!(
                                 out,
@@ -833,7 +916,9 @@ impl Repl {
         if let Some(summary) = summary {
             if !self.options.json {
                 if let Some(msg) = summary.get("message").and_then(|v| v.as_str()) {
-                    if !msg.trim().is_empty() {
+                    if !msg.trim().is_empty() && self.tui.is_none() {
+                        // Line mode: print the final message. The TUI already
+                        // joined the streamed deltas into the transcript.
                         let _ = writeln!(out, "\n\n{}", msg.trim());
                     } else {
                         let _ = writeln!(out);

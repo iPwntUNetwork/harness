@@ -1622,3 +1622,352 @@ fn repl_interactive_approval_prompt_reads_answer_without_deadlock() {
     fs::remove_dir_all(&home).ok();
     fs::remove_dir_all(&proj).ok();
 }
+
+// ---------------------------------------------------------------------------
+// Full-screen TUI (interactive terminal)
+// ---------------------------------------------------------------------------
+
+/// Strip ANSI CSI escapes so assertions can look at the plain text that was
+/// written to the terminal.
+fn strip_ansi(text: &str) -> String {
+    let mut out = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                for n in chars.by_ref() {
+                    if ('@'..='~').contains(&n) {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Drive the binary inside a pty (python3 `pty`), feeding a scripted list of
+/// steps. Returns (exit code, raw pty capture).
+fn pty_run(
+    home: &Path,
+    cwd: &Path,
+    args: &[&str],
+    script: &str,
+    rows: u32,
+    cols: u32,
+    timeout: u64,
+) -> (i32, String) {
+    let out_file = std::env::temp_dir().join(format!(
+        "harness-pty-{}-{}.bin",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    let driver = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pty_drive.py");
+    let mut cmd = Command::new("python3");
+    cmd.arg(&driver)
+        .arg("--out")
+        .arg(&out_file)
+        .arg("--rows")
+        .arg(rows.to_string())
+        .arg("--cols")
+        .arg(cols.to_string())
+        .arg("--timeout")
+        .arg(timeout.to_string())
+        .arg("--script")
+        .arg(script)
+        .arg("--")
+        .arg(bin());
+    for a in args {
+        cmd.arg(a);
+    }
+    let out = cmd
+        .current_dir(cwd)
+        .env("HARNESS_HOME", home)
+        .env_remove("HARNESS_LOG")
+        .env_remove("NO_COLOR")
+        .output()
+        .expect("run pty driver");
+    let code = String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .parse::<i32>()
+        .unwrap_or_else(|_| {
+            panic!(
+                "pty driver printed no exit code: stdout={:?} stderr={}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            )
+        });
+    let raw = fs::read(&out_file).unwrap_or_default();
+    let _ = fs::remove_file(&out_file);
+    (code, String::from_utf8_lossy(&raw).into_owned())
+}
+
+/// Single mock route: one streamed plain-text native reply.
+fn tui_chat_route() -> String {
+    common::route(
+        "/api/chat",
+        "native_stream_chat.txt",
+        "application/x-ndjson",
+    )
+}
+
+fn tui_config(home: &Path, url: &str) {
+    fs::create_dir_all(home).unwrap();
+    fs::write(
+        home.join("config.toml"),
+        format!(
+            "[agents.manager]\nbase_url = \"{url}\"\nprotocol = \"native\"\nmodel = \"mistral:7b\"\nmax_output_tokens = 64\n"
+        ),
+    )
+    .unwrap();
+}
+
+#[test]
+fn tui_bare_harness_opens_fullscreen_chat_and_streams_a_reply() {
+    // Bare `harness` on a terminal opens the full-screen chat UI; a typed
+    // message runs the Manager and the answer streams into the transcript;
+    // `/quit` restores the terminal.
+    let mock = common::Mock::start(&tui_chat_route());
+    let home = fresh_home("tui-chat");
+    let proj = project_dir("tui-chat");
+    tui_config(&home, &mock.base_url);
+    assert!(run(&home, &proj, &["init"]).status.success());
+
+    let script = r#"[["wait",1.0],["send","hello tui"],["key","enter"],["wait",3.5],["send","/status"],["key","enter"],["wait",0.8],["send","/quit"],["key","enter"],["wait",1.0]]"#;
+    let (code, raw) = pty_run(&home, &proj, &[], script, 30, 100, 40);
+    assert_eq!(code, 0, "TUI exited non-zero");
+    // Alternate screen entered and left again; cursor shown on restore.
+    assert!(raw.contains("\x1b[?1049h"), "alt screen not entered");
+    assert!(raw.contains("\x1b[?1049l"), "alt screen not restored");
+    assert!(raw.contains("\x1b[?25h"), "cursor not restored");
+    let flat = strip_ansi(&raw);
+    assert!(flat.contains("harness 0.1.1"), "header missing");
+    assert!(flat.contains("session 1"), "session header missing");
+    assert!(flat.contains("hello tui"), "typed message not shown: {flat}");
+    assert!(flat.contains("Pong!"), "streamed reply missing: {flat}");
+    assert!(flat.contains("[done] status="), "run end line missing: {flat}");
+    assert!(flat.contains("session: 1"), "/status did not reach the REPL: {flat}");
+    assert!(flat.contains("deadline: none"), "/status output missing: {flat}");
+    assert_eq!(mock.requests().len(), 1, "expected exactly one model call");
+    fs::remove_dir_all(&home).ok();
+    fs::remove_dir_all(&proj).ok();
+}
+
+#[test]
+fn tui_repl_flag_keeps_the_line_interface() {
+    // `--repl` opts out of the TUI: piped/scripted line mode is unchanged.
+    let home = fresh_home("tui-repl");
+    let proj = project_dir("tui-repl");
+    assert!(run(&home, &proj, &["init"]).status.success());
+    let out = run_stdin(&home, &proj, &["--repl"], "/status\n/quit\n");
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    let s = stdout(&out);
+    assert!(s.contains("harness 0.1.1 — session 1"), "{s}");
+    assert!(s.contains("session: 1"), "{s}");
+    assert!(!s.contains("\x1b[?1049h"), "line mode must not enter the alt screen");
+    fs::remove_dir_all(&home).ok();
+    fs::remove_dir_all(&proj).ok();
+}
+
+#[test]
+fn tui_flag_requires_a_terminal() {
+    // `--tui` without a tty fails clearly instead of emitting frames into a pipe.
+    let home = fresh_home("tui-notty");
+    let proj = project_dir("tui-notty");
+    assert!(run(&home, &proj, &["init"]).status.success());
+    let out = run_stdin(&home, &proj, &["--tui"], "");
+    assert!(!out.status.success(), "expected failure without a tty");
+    let e = stderr(&out);
+    assert!(e.contains("--tui needs an interactive terminal"), "{e}");
+    // No stray session was left behind (the run failed before creating one is
+    // not required; just ensure the error names the way out).
+    assert!(e.contains("--repl"), "{e}");
+    fs::remove_dir_all(&home).ok();
+    fs::remove_dir_all(&proj).ok();
+}
+
+#[test]
+fn tui_ctrl_c_cancels_an_endless_run_and_quits_on_double_press() {
+    // Ctrl-C while a stream is running sends /cancel (the run stops promptly);
+    // Ctrl-C twice on an idle prompt quits and restores the terminal.
+    let route = format!(
+        r#"{{"method":"POST","path":"/api/chat","content_type":"application/x-ndjson","fixture":{},"chunk_delay_ms":80,"endless":true}}"#,
+        common::fixture("native_stream_chat.txt")
+    );
+    let mock = common::Mock::start(&route);
+    let home = fresh_home("tui-cancel");
+    let proj = project_dir("tui-cancel");
+    tui_config(&home, &mock.base_url);
+    assert!(run(&home, &proj, &["init"]).status.success());
+
+    let script = r#"[["wait",1.0],["send","endless please"],["key","enter"],["wait",1.2],["key","ctrl-c"],["wait",2.5],["key","ctrl-c"],["wait",0.2],["key","ctrl-c"],["wait",1.5]]"#;
+    let t0 = std::time::Instant::now();
+    let (code, raw) = pty_run(&home, &proj, &["--tui"], script, 30, 100, 40);
+    let elapsed = t0.elapsed();
+    assert_eq!(code, 0, "TUI did not exit after Ctrl-C twice");
+    assert!(
+        elapsed < std::time::Duration::from_secs(30),
+        "cancel/quit took {elapsed:?}"
+    );
+    let flat = strip_ansi(&raw);
+    assert!(flat.contains("[cancel]"), "no cancel notice: {flat}");
+    assert!(
+        flat.contains("(stopped: cancelled)") || flat.contains("[stopped] cancelled"),
+        "run not reported as cancelled: {flat}"
+    );
+    assert!(raw.contains("\x1b[?1049l"), "alt screen not restored");
+    assert_eq!(
+        mock.requests().len(),
+        1,
+        "cancel must drop the stream, not start another call"
+    );
+    fs::remove_dir_all(&home).ok();
+    fs::remove_dir_all(&proj).ok();
+}
+
+#[test]
+fn tui_approval_modal_answers_with_y_and_runs_the_tool() {
+    // Ask-class tool in the TUI: the approval is a modal band; pressing `y`
+    // allows it once and the command actually runs in the workspace.
+    let routes = [
+        chat_body_route(
+            &["Coder report"],
+            &native_stream_text("All acceptance criteria met. Status: complete."),
+            Some(1),
+        ),
+        chat_body_route(
+            &[r#""role":"tool""#],
+            &native_stream_text("Ran the command. Status: complete."),
+            Some(1),
+        ),
+        chat_body_route(
+            &["Work inside the task workspace"],
+            &native_stream_tool_call(
+                "bash",
+                r#"{"command":"python3 -c \"print('hi-from-tui')\""}"#,
+            ),
+            Some(1),
+        ),
+        chat_body_route(
+            &["Say hello via the shell"],
+            &native_stream_tool_call(
+                "delegate_coder",
+                r#"{"task":"hello","brief":"Run echo hi via the shell and report","acceptance_criteria":"shell command executed"}"#,
+            ),
+            Some(1),
+        ),
+    ];
+    let mock = common::Mock::start(&routes.join(","));
+    let home = fresh_home("tui-approve");
+    let proj = project_dir("tui-approve");
+    fs::create_dir_all(&home).unwrap();
+    fs::write(
+        home.join("config.toml"),
+        format!(
+            "[general]\nprotocol = \"native\"\ndefault_mode = \"non-destructive\"\n\n[permissions]\nauto_promote = true\n\n[agents.manager]\nbase_url = \"{url}\"\nprotocol = \"native\"\nmodel = \"test:model\"\ntemperature = 0.3\ncontext_limit = 16384\n\n[agents.coder]\nbase_url = \"{url}\"\nprotocol = \"native\"\nmodel = \"test:model\"\ntemperature = 0.2\ncontext_limit = 32768\n",
+            url = mock.base_url
+        ),
+    )
+    .unwrap();
+    assert!(run(&home, &proj, &["init"]).status.success());
+
+    // Wait for the modal (several model round trips), press y, let it finish,
+    // then quit.
+    let script = r#"[["wait",2.0],["send","Say hello via the shell"],["key","enter"],["wait",4.0],["send","y"],["wait",4.0],["send","/quit"],["key","enter"],["wait",1.0]]"#;
+    let (code, raw) = pty_run(&home, &proj, &[], script, 30, 100, 45);
+    assert_eq!(code, 0, "TUI did not exit cleanly");
+    let flat = strip_ansi(&raw);
+    assert!(flat.contains("APPROVAL REQUIRED"), "modal not shown: {flat}");
+    assert!(flat.contains("bash"), "modal missing tool name: {flat}");
+    assert!(flat.contains("(shell)"), "modal missing class: {flat}");
+    assert!(flat.contains("hi-from-tui"), "approved command did not run: {flat}");
+    // The tool result went back to the model after the approval.
+    let reqs = mock.requests();
+    assert!(
+        reqs.iter().any(|r| {
+            r.get("body")
+                .and_then(|b| b.as_str())
+                .map(|b| b.contains(r#""role":"tool""#))
+                .unwrap_or(false)
+        }),
+        "expected the tool result to be sent back to the model"
+    );
+    assert!(raw.contains("\x1b[?1049l"), "alt screen not restored");
+    fs::remove_dir_all(&home).ok();
+    fs::remove_dir_all(&proj).ok();
+}
+
+#[test]
+fn tui_mode_switch_updates_the_header_and_scrolling_works() {
+    // `/mode ask` updates the TUI header; PgUp scrolls the transcript up and
+    // Esc returns to following the tail. `--goal` seeds the transcript.
+    let home = fresh_home("tui-mode");
+    let proj = project_dir("tui-mode");
+    assert!(run(&home, &proj, &["init"]).status.success());
+
+    // Fill the transcript with /status output (> one screen), switch mode,
+    // scroll up with PgUp, then back to the tail with Esc and quit.
+    let script = r#"[["wait",1.0],["send","/mode ask"],["key","enter"],["wait",0.5],["send","/status"],["key","enter"],["wait",0.5],["send","/help"],["key","enter"],["wait",0.5],["send","/sessions"],["key","enter"],["wait",0.5],["key","pgup"],["wait",0.5],["key","esc"],["wait",0.3],["send","/quit"],["key","enter"],["wait",1.0]]"#;
+    let (code, raw) = pty_run(&home, &proj, &["--tui"], script, 14, 90, 30);
+    assert_eq!(code, 0, "TUI did not exit cleanly");
+    let flat = strip_ansi(&raw);
+    assert!(flat.contains("mode ask"), "header did not switch mode: {flat}");
+    assert!(flat.contains("scrolled up"), "PgUp did not show the scroll indicator: {flat}");
+    assert!(flat.contains("deadline: none"), "/status output missing: {flat}");
+    assert!(raw.contains("\x1b[?1049l"), "alt screen not restored");
+    fs::remove_dir_all(&home).ok();
+    fs::remove_dir_all(&proj).ok();
+}
+
+#[test]
+fn tui_no_color_omits_sgr_color_but_keeps_the_interface() {
+    let home = fresh_home("tui-nocolor");
+    let proj = project_dir("tui-nocolor");
+    assert!(run(&home, &proj, &["init"]).status.success());
+    let out_file = std::env::temp_dir().join(format!("harness-pty-nc-{}.bin", std::process::id()));
+    let driver = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pty_drive.py");
+    let script = r#"[["wait",1.0],["send","/status"],["key","enter"],["wait",0.5],["send","/quit"],["key","enter"],["wait",1.0]]"#;
+    let out = Command::new("python3")
+        .arg(&driver)
+        .arg("--out")
+        .arg(&out_file)
+        .arg("--rows")
+        .arg("20")
+        .arg("--cols")
+        .arg("80")
+        .arg("--timeout")
+        .arg("25")
+        .arg("--script")
+        .arg(script)
+        .arg("--")
+        .arg(bin())
+        .arg("--tui")
+        .current_dir(&proj)
+        .env("HARNESS_HOME", &home)
+        .env_remove("HARNESS_LOG")
+        .env("NO_COLOR", "1")
+        .output()
+        .expect("run pty driver");
+    assert!(
+        String::from_utf8_lossy(&out.stdout).trim() == "0",
+        "driver: {} {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let raw = fs::read_to_string(&out_file).unwrap_or_default();
+    let _ = fs::remove_file(&out_file);
+    assert!(raw.contains("\x1b[?1049h"), "alt screen not entered");
+    // No colour SGR codes (reverse video \x1b[7m is still used for bands).
+    for code in ["\x1b[1;36m", "\x1b[1;34m", "\x1b[1;32m", "\x1b[36m", "\x1b[33m"] {
+        assert!(!raw.contains(code), "NO_COLOR output contains {code:?}");
+    }
+    assert!(strip_ansi(&raw).contains("session: 1"), "interface text missing");
+    fs::remove_dir_all(&home).ok();
+    fs::remove_dir_all(&proj).ok();
+}

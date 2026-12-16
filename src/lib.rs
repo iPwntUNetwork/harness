@@ -27,6 +27,7 @@ pub mod skills;
 pub mod sha256;
 pub mod toml;
 pub mod tools;
+pub mod tui;
 pub mod ui;
 pub mod types;
 pub mod workspace;

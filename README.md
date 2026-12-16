@@ -13,7 +13,7 @@ Terminal-first agentic coding harness in Rust (Planner / Manager / Coder) for re
 | 4 — role policies and Planner | ✅ implemented: hard role capability matrix, instruction loading precedence, `harness roles` |
 | 5 — tool permissions and MCP | ✅ implemented: policy gate (classification table, modes, session-local `A`), MCP stdio client + `harness mcp list` |
 | 6 — Coder/Manager/verification | ✅ implemented: orchestrator (`harness run`), built-in tool executor, checks, repair cap, evidence, promotion |
-| 7 — terminal UX and modes | ✅ implemented: interactive REPL (`--repl`), `/goal`, `/grind <duration>` monotonic deadline, `/plan`, `/session`, `/status`, `/cancel`, `/mode`, `--json` events |
+| 7 — terminal UX and modes | ✅ implemented: full-screen TUI (`--tui`, default on a TTY) and interactive REPL (`--repl`), `/goal`, `/grind <duration>` monotonic deadline, `/plan`, `/session`, `/status`, `/cancel`, `/mode`, `--json` events |
 | 8 — packaging and documentation | ✅ implemented: release artifact + install script (`scripts/build-release.sh`, `scripts/install.sh`, `.github/workflows/release.yml`), skills loader, [docs/user-guide.md](docs/user-guide.md) |
 
 **Full user guide: [docs/user-guide.md](docs/user-guide.md)** — install, setup, `.env`, endpoint profiles, roles, permissions, sessions, skills, MCPs, workspace recovery, known limitations. `harness chat` remains the model-client diagnostic path; `harness workspace …` is the workspace CLI.
@@ -41,7 +41,7 @@ The release tarball (`dist/harness-v<ver>-x86_64-unknown-linux-gnu.tar.gz`) cont
 
 ```sh
 cargo build --release      # -> target/release/harness
-cargo test                 # 247 tests, std-only (no external crates)
+cargo test                 # 261 tests, std-only (no external crates)
 scripts/build-release.sh   # dist/harness-v<ver>-x86_64-unknown-linux-gnu.tar.gz + .sha256
 ```
 
@@ -54,8 +54,11 @@ The mock-server integration tests (`tests/ollama_mock.rs`, `tests/cli.rs` chat t
 ## CLI (Phases 1–8)
 
 ```text
-harness [--mode auto|ask|non-destructive] [--session N] [--goal TEXT] [--repl] [--json]
-                                Open a session (interactive REPL on a TTY; with --repl for scripted input) [--yes]
+harness [--mode auto|ask|non-destructive] [--session N] [--goal TEXT]
+        [--tui | --repl] [--json] [--yes]
+                                Open a session (full-screen TUI on a TTY; --repl for
+                                the line-oriented loop/scripted input; --json events)
+harness                         (on a TTY) same as above: opens the session TUI
 harness init                    Create ~/.harness (idempotent; files 0600, dirs 0700)
 harness config check            Validate config.toml; print summary (secrets redacted)
 harness session new             Create a numbered session for the current directory
