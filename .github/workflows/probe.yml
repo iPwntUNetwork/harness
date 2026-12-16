@@ -27,7 +27,7 @@ jobs:
 
       - name: Run probes
         env:
-          PROBE_URL: https://ruths-mac-studio-1.tailbc8eba.ts.net
+          PROBE_URL: ${{ vars.PROBE_URL || 'http://localhost:11434' }}
         run: |
           SCRIPT="${{ github.event.inputs.script }}"
           [ -z "$SCRIPT" ] && SCRIPT="run.py"

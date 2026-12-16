@@ -27,7 +27,7 @@ The runtime must enforce role boundaries and permission choices. `AGENTS.md` and
 ### Model endpoints
 
 - V1 uses remote Ollama endpoints. Protocol is selected **per agent**: `protocol = "native"` (default; `/api/chat`, `/api/show`, `/api/ps`, …) or `protocol = "openai"` (`/v1/chat/completions`, `/v1/models`).
-- Verified against the current target `https://ruths-mac-studio-1.tailbc8eba.ts.net` (Ollama 0.40.10) — see `Plans/phase-0-decisions.md` §A and `probes/results/`:
+- Verified against a remote Ollama endpoint (Ollama 0.40.10) — see `Plans/phase-0-decisions.md` §A and `probes/results/`:
   - Both surfaces live on the same base URL; base URL = scheme+host(+port).
   - **No auth is enforced** (a bogus bearer token returns HTTP 200). API keys are optional; when configured the client sends `Authorization: Bearer <key>`. Keys are never logged, displayed, or stored in session metadata.
   - Tool calls work on both surfaces (OpenAI: `arguments` is a JSON string; native: `arguments` is a JSON object). Streaming works on both (OpenAI: SSE `data:` lines ending with `[DONE]`; native: NDJSON, no sentinel, terminal line has `done: true` + stats).
@@ -37,7 +37,7 @@ The runtime must enforce role boundaries and permission choices. `AGENTS.md` and
 - Streaming is the primary client path; non-streaming is retained for checks/tests. The UI shows elapsed time while waiting.
 - Error mapping: 404 unknown model → fail fast (`ModelNotFound`); 400 "does not support tools" → config error (`ToolsUnsupported`); network/timeout/5xx → retry with backoff. `finish_reason`/`done_reason` of `length` is surfaced as a truncation warning.
   - Cancellation: dropping the streaming connection cancels generation server-side.
-- Proposed (confirmed) role→model defaults for the current endpoint:
+- Proposed (confirmed) role→model defaults:
   - **Coder**: `qwen3-coder:30b`, `protocol = "native"`, temperature 0.2, `context_limit = 32768`.
   - **Manager**: `qwen3:30b` (thinking model), `protocol = "native"`, temperature 0.3, `context_limit = 16384`.
   - **Planner**: `qwen3:30b`, `protocol = "native"`, temperature 0.4, `context_limit = 16384`.

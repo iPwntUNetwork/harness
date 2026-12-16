@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Phase 2 live smoke test: exercise the compiled `harness` binary's model
 client against the real Ollama endpoint (run from GitHub Actions, whose
-runner can reach the Tailscale host; the dev sandbox cannot POST to it).
+runner can reach a remote host; the dev sandbox cannot POST to it).
 
 Checks, for fast models on both wire protocols:
   - native streaming content + finish_reason handling
@@ -24,7 +24,7 @@ import tempfile
 from pathlib import Path
 
 BASE = os.environ.get(
-    "PROBE_URL", "https://ruths-mac-studio-1.tailbc8eba.ts.net"
+    "PROBE_URL", "http://localhost:11434"
 ).rstrip("/")
 BIN = os.environ.get("HARNESS_BIN", "target/release/harness")
 OUT = Path(os.environ.get("OUT_DIR", "probes/results"))

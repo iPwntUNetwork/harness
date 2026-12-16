@@ -111,7 +111,7 @@ Override the root with `HARNESS_HOME=/some/dir`. `harness init` is idempotent; f
 
 ## Configuration and `.env`
 
-`config.toml` (see the annotated default written by `harness init`):
+`config.toml` written by `harness init` (the defaults only — no agent or check entries are seeded):
 
 ```toml
 [general]
@@ -132,9 +132,13 @@ max_goal_minutes = 120         # /goal soft cap; 0 = unlimited
 max_grind_seconds = 86400      # /grind ceiling (24 h)
 non_git_max_bytes = 2147483648 # 2 GB non-Git copy cap
 non_git_max_files = 50000
+```
 
+Add one `[agents.<role>]` block per role you want to enable (`planner`, `manager`, `coder`). Every key is optional except `base_url` and `model` for an enabled agent:
+
+```toml
 [agents.planner]
-base_url = "https://ruths-mac-studio-1.tailbc8eba.ts.net"
+base_url = "http://localhost:11434"
 protocol = "native"
 model = "qwen3:30b"
 temperature = 0.4
@@ -146,14 +150,14 @@ tool_allowlist = ["read", "grep", "glob", "write_plan"]
 enabled = true                 # default: true when base_url + model are set
 
 [agents.manager]
-base_url = "https://ruths-mac-studio-1.tailbc8eba.ts.net"
+base_url = "http://localhost:11434"
 protocol = "native"
 model = "qwen3:30b"
 temperature = 0.3
 context_limit = 16384
 
 [agents.coder]
-base_url = "https://ruths-mac-studio-1.tailbc8eba.ts.net"
+base_url = "http://localhost:11434"
 protocol = "native"
 model = "qwen3-coder:30b"
 temperature = 0.2
