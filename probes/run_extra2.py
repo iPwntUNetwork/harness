@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import run as base  # noqa: E402
 
 BASE = os.environ.get(
-    "PROBE_URL", "https://ruths-mac-studio-1.tailbc8eba.ts.net"
+    "PROBE_URL", "http://localhost:11434"
 ).rstrip("/")
 OUT = Path(os.environ.get("OUT_DIR", "probes/results"))
 OUT.mkdir(parents=True, exist_ok=True)

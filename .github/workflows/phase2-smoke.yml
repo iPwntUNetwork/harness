@@ -31,7 +31,7 @@ jobs:
       # The binary is std-only but model calls shell out to curl.
       - name: Run Phase 2 live smoke test
         env:
-          PROBE_URL: https://ruths-mac-studio-1.tailbc8eba.ts.net
+          PROBE_URL: ${{ vars.PROBE_URL || 'http://localhost:11434' }}
           HARNESS_BIN: target/release/harness
         run: python3 probes/phase2_smoke.py
 

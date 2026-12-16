@@ -1,6 +1,6 @@
 # Ollama endpoint probe results
 
-- endpoint: `https://ruths-mac-studio-1.tailbc8eba.ts.net`
+- endpoint: remote Ollama host (redacted; set `PROBE_URL`)
 - generated: 2026-12-15T12:17:08Z
 
 | probe | http | seconds | note |

@@ -593,7 +593,7 @@ default_mode = "non-destructive"
 max_repair_cycles = 5
 
 [agents.coder]
-base_url = "https://ruths.tailbc8eba.ts.net"
+base_url = "https://ollama.example.test"
 model = "qwen3-coder:30b"
 temperature = 0.15
 context_limit = 32768
@@ -608,7 +608,7 @@ tool_allowlist = ["read", "write", "bash"]
         assert_eq!(c.limits.max_repair_cycles, 5);
         let coder = &c.coder;
         assert!(coder.effective_enabled());
-        assert_eq!(coder.base_url.as_deref(), Some("https://ruths.tailbc8eba.ts.net"));
+        assert_eq!(coder.base_url.as_deref(), Some("https://ollama.example.test"));
         assert_eq!(coder.model.as_deref(), Some("qwen3-coder:30b"));
         assert_eq!(coder.protocol, Protocol::Native); // inherited from general default
         assert_eq!(coder.temperature, 0.15);

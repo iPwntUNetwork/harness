@@ -111,11 +111,11 @@ TOML, with `${VAR}` / `${VAR:-default}` expansion from the environment and `~/.h
 - `[[checks]]` — verification checks (usually also/instead in the project's `harness.toml`).
 - `[agents.planner|manager|coder]` — `base_url`, `protocol`, `model`, `temperature`, `context_limit`, `max_output_tokens`, `request_timeout_seconds`, `api_key`, `tool_allowlist`, `enabled`.
 
-Endpoint facts for the current target (`https://ruths-mac-studio-1.tailbc8eba.ts.net`, Ollama 0.40.10) are documented in `Plans/phase-0-decisions.md` §A. `context_limit` is enforced only with `protocol = "native"` (`options.num_ctx`); with `openai` it is advisory and a warning is printed.
+`context_limit` is enforced only with `protocol = "native"` (`options.num_ctx`); with `openai` it is advisory and a warning is printed.
 
 ```toml
 [agents.coder]
-base_url = "https://ruths-mac-studio-1.tailbc8eba.ts.net"
+base_url = "http://localhost:11434"
 protocol = "native"
 model = "qwen3-coder:30b"
 temperature = 0.2

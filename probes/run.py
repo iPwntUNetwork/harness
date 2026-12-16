@@ -3,7 +3,7 @@
 
 Stdlib only.  Writes one text file per probe plus a summary.md into
 OUT_DIR (default probes/results), so a GitHub Actions runner (which can
-reach the Tailscale host) can commit the results back to the repo.
+reach a remote host) can commit the results back to the repo.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ import urllib.request
 from pathlib import Path
 
 BASE = os.environ.get(
-    "PROBE_URL", "https://ruths-mac-studio-1.tailbc8eba.ts.net"
+    "PROBE_URL", "http://localhost:11434"
 ).rstrip("/")
 OUT = Path(os.environ.get("OUT_DIR", "probes/results"))
 OUT.mkdir(parents=True, exist_ok=True)

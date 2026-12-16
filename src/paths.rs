@@ -194,38 +194,10 @@ max_goal_minutes = 120             # soft cap for /goal; 0 = unlimited
 max_grind_seconds = 86400          # /grind ceiling (24 h)
 non_git_max_bytes = 2147483648     # non-Git project copy cap (2 GB)
 non_git_max_files = 50000
-
-# [[checks]]
-# name = "build"
-# command = ["cargo", "build"]
-# timeout_seconds = 600
-
-# Example agent configuration (uncomment and fill in).
-# [agents.planner]
-# base_url = "https://ruths-mac-studio-1.tailbc8eba.ts.net"
-# protocol = "native"
-# model = "qwen3:30b"
-# temperature = 0.4
-# context_limit = 16384
-#
-# [agents.manager]
-# base_url = "https://ruths-mac-studio-1.tailbc8eba.ts.net"
-# protocol = "native"
-# model = "qwen3:30b"
-# temperature = 0.3
-# context_limit = 16384
-#
-# [agents.coder]
-# base_url = "https://ruths-mac-studio-1.tailbc8eba.ts.net"
-# protocol = "native"
-# model = "qwen3-coder:30b"
-# temperature = 0.2
-# context_limit = 32768
 "#;
 
 pub const DEFAULT_ENV_TEXT: &str = r#"# ~/.harness/.env — runtime secrets. Keep this file 0600; never commit it.
 # config.toml references these with ${VAR}, e.g. api_key = "${HARNESS_API_KEY}"
-HARNESS_API_KEY=
 "#;
 
 pub const DEFAULT_AGENTS_PROFILE: &str = r#"# Shared harness rules (applies to every role)
@@ -348,7 +320,7 @@ mod tests {
     #[test]
     fn default_env_text_loads_clean() {
         let parsed = crate::envfile::parse_env(DEFAULT_ENV_TEXT).unwrap();
-        assert_eq!(parsed.get("HARNESS_API_KEY"), Some(""));
+        assert!(parsed.is_empty(), "default .env should have no entries: {parsed:?}");
     }
 
     #[test]

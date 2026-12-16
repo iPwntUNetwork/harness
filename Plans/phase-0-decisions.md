@@ -11,7 +11,7 @@ This document closes out Phase 0. Section A is **verified fact** (probed against
 
 ## A. Ollama endpoint contract (VERIFIED)
 
-Probed against `https://ruths-mac-studio-1.tailbc8eba.ts.net` (Ollama **0.40.10**, Tailscale host, no auth required). Raw outputs in `probes/results/`.
+Probed against the recorded target endpoint (see `probes/results/`; Ollama **0.40.10**, no auth required). Raw outputs in `probes/results/`.
 
 ### A.1 Surfaces and paths
 
@@ -125,7 +125,7 @@ Timing observed (cold loads included): `qwen3-coder:30b` tool call 106 s cold, 7
 ```toml
 # ~/.harness/config.toml (excerpt — proposal)
 [agents.coder]
-base_url   = "https://ruths-mac-studio-1.tailbc8eba.ts.net"
+base_url   = "http://localhost:11434"
 protocol   = "native"          # "native" | "openai"
 model      = "qwen3-coder:30b"
 temperature = 0.2
@@ -133,7 +133,7 @@ context_limit = 32768          # sent as options.num_ctx on native
 tool_allowlist = ["read", "write", "edit", "grep", "glob", "bash", "run_check"]
 
 [agents.manager]
-base_url   = "https://ruths-mac-studio-1.tailbc8eba.ts.net"
+base_url   = "http://localhost:11434"
 protocol   = "native"
 model      = "qwen3:30b"       # thinking model; strip `thinking` from display
 temperature = 0.3
@@ -141,7 +141,7 @@ context_limit = 16384
 tool_allowlist = ["read", "grep", "glob", "verify_diff", "run_check", "delegate_coder"]
 
 [agents.planner]
-base_url   = "https://ruths-mac-studio-1.tailbc8eba.ts.net"
+base_url   = "http://localhost:11434"
 protocol   = "native"
 model      = "qwen3:30b"       # or devstral:24b if latency matters more than thinking
 temperature = 0.4
