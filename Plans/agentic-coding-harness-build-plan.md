@@ -17,7 +17,7 @@ The runtime must enforce role boundaries and permission choices. `AGENTS.md` and
 
 - Implementation language: **Rust**.
 - Target platforms: **Debian 12 and Debian 13**.
-- V1 terminal UX: **line-oriented interactive CLI** with streamed event lines and inline `[Y/N/A]` approval prompts; an `--json` event stream option for tests. A full TUI (ratatui) is deferred post-V1.
+- Terminal UX: line-oriented interactive CLI with streamed event lines and inline `[Y/N/A]` approval prompts, an `--json` event stream option for tests, and a zero-dependency full-screen TUI (`--tui`, default on a TTY): scrollable transcript, input line with history, approval modal, Ctrl-C cancel.
 - Deliver a binary: `cargo build --release` for `x86_64-unknown-linux-gnu`, built against Debian 12 (glibc ≥ 2.36) and verified on Debian 13; GitHub Releases artifact plus install script; `--version` / update check later.
 - Agent settings, profiles, skills, MCP configuration/assets, and session data live under `~/.harness`. Configuration format: **TOML** (`~/.harness/config.toml`) with `${VAR}` environment expansion and a `.env` loader (owner-only permissions); redaction filter on all logs/UI/session output.
 - Each new harness session uses the directory from which the harness is launched as its project/workspace root.
@@ -330,4 +330,4 @@ One active Coder per session at a time (confirmed V1 simplification).
 
 ## 12. Current next step
 
-**All phases 0–8 are complete — V1 is implemented.** Remaining work is maintenance: live-endpoint verification from a machine that can reach the target endpoint (`probes/phase2_smoke.py` via GitHub Actions), Debian 13 verification of the release artifact (same glibc-floor check as Debian 12; CI smoke runs on Ubuntu 24.04), and post-V1 items listed in `docs/user-guide.md` → Known limitations (MCP HTTP/SSE transport, `fetch` tool, TUI, interactive `/goal` continuation prompt).
+**All phases 0–8 are complete — V1 is implemented.** Remaining work is maintenance: live-endpoint verification from a machine that can reach the target endpoint (`probes/phase2_smoke.py` via GitHub Actions), Debian 13 verification of the release artifact (same glibc-floor check as Debian 12; CI smoke runs on Ubuntu 24.04), and post-V1 items listed in `docs/user-guide.md` → Known limitations (MCP HTTP/SSE transport, `fetch` tool, interactive `/goal` continuation prompt).

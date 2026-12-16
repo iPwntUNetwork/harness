@@ -13,7 +13,7 @@ Terminal-first agentic coding harness for remote Ollama endpoints (Planner / Man
 - [Skills](#skills)
 - [MCP servers](#mcp-servers)
 - [Task workspaces, promotion, recovery](#task-workspaces-promotion-recovery)
-- [Interactive commands and modes](#interactive-commands-and-modes)
+- [Interactive commands and modes](#interactive-commands-and-modes) (including the [full-screen TUI](#full-screen-tui))
 - [Verification checks (`harness.toml`)](#verification-checks-harness-toml)
 - [Activity view and `--json` events](#activity-view-and---json-events)
 - [Known limitations](#known-limitations)
@@ -49,7 +49,7 @@ scripts/install.sh --binary target/release/harness
 
 ```sh
 cargo build --release          # -> target/release/harness (zero external crates, std only)
-cargo test                     # 247 tests; needs python3 + curl + git
+cargo test                     # 261 tests; needs python3 + curl + git
 scripts/build-release.sh       # -> dist/harness-v<ver>-x86_64-unknown-linux-gnu.tar.gz (+ .sha256)
 ```
 
@@ -65,17 +65,19 @@ Requirements: Linux x86_64, **glibc ≥ 2.34** (Debian 12 ships 2.36, Debian 13 
 cd ~/my-project
 harness init                  # create ~/.harness (config.toml, .env, profiles, sessions…)
 $EDITOR ~/.harness/config.toml   # set base_url + model for planner/manager/coder
-harness                       # open the session (TTY) — type /help
+harness                       # open the session (TTY) — full-screen TUI
 ```
 
-In the session:
+On an interactive terminal `harness` opens a **full-screen chat TUI**: a header (version, session, mode, project root), a scrollable transcript of the activity stream (streamed assistant text, tool calls/results, delegations, checks, promotions), an input line with editing and history, a status line, and an approval modal. `--tui` forces it; `--repl` keeps the plain line-oriented loop (and is what piped/scripted input uses).
+
+In the TUI (or `--repl` line mode) the same commands apply:
 
 ```text
-harness[1] > /status
-harness[1] > /goal add a greeting.txt file and a test that checks it
-harness[1] > /grind 30m
-harness[1] > /plan break this refactor into steps
-harness[1] > /quit
+/status
+/goal add a greeting.txt file and a test that checks it
+/grind 30m
+/plan break this refactor into steps
+/quit
 ```
 
 Non-interactive equivalents:
@@ -330,7 +332,7 @@ If the worktree is missing or broken, `harness workspace create` for the same ta
 
 ## Interactive commands and modes
 
-`harness` on a TTY (or `harness --repl` for scripted input) opens a numbered session:
+`harness` on a TTY opens the full-screen TUI; `harness --repl` (or piped input) uses the same engine with the plain line-oriented prompt `harness[n] >`. Either way it opens a numbered session:
 
 | Command | Effect |
 |---|---|
@@ -344,6 +346,19 @@ If the worktree is missing or broken, `harness workspace create` for the same ta
 | `/mode <m>` | `auto` \| `ask` \| `non-destructive` — session-local (persisted to that session’s meta). |
 | `/cancel` | Stop the running work: drop the stream, kill running check/bash subprocesses, keep the workspace and attempt log. |
 | `/help`, `/quit` | Help / leave the harness. |
+
+### Full-screen TUI
+
+`harness` on an interactive terminal (or `harness --tui`) opens an opencode-style chat window instead of the line prompt:
+
+- **Header:** `harness <version> · session <n> · mode <mode>` plus the project root; session and mode update live on `/session` and `/mode`.
+- **Transcript:** the activity stream below the header, word-wrapped to the terminal. Streamed assistant text joins into one block per role; `[tool]`/`ok`/`denied`/`[check]`/`[promotion]`/`[delegate]` lines are style-coloured. **PgUp/PgDn** scroll, **Esc** jumps back to the live tail.
+- **Input line:** `›` prompt with editing — Left/Right/Home/End, Backspace/Delete, Ctrl-U/Ctrl-K/Ctrl-W/Ctrl-A/Ctrl-E, Up/Down history, Tab ignored. Enter sends.
+- **Status line:** spinner + elapsed time + active role while work runs; approval reminders; scroll position.
+- **Approval modal:** when a tool needs a decision the bottom of the transcript shows a reverse-video band `APPROVAL REQUIRED — <role> wants to call <tool> (<class>)` with the target. Press **y** allow once, **n** (or Esc) deny, **a** always (only when offered), **Ctrl-C** to cancel the run (answers deny). The answer is the same `y`/`n`/`a` line the line-mode prompt accepts, so `/cancel`, deadlines and the session-local `A` list behave identically.
+- **Ctrl-C:** while a run is in flight it cancels it (drops the stream, kills subprocesses, keeps the workspace); on an idle prompt it clears the input, and twice within 2 s quits. **Ctrl-D** on an empty prompt also quits. `/quit` exits.
+- **Rendering:** the frame is redrawn on every change with per-row cursor addressing; the terminal is restored (alternate screen left, cursor shown, raw mode reverted) on exit, SIGTERM and SIGHUP. `NO_COLOR=1` disables colour SGR codes (reverse-video bands stay). `TERM` is not consulted; ANSI/VT100 is assumed. While the TUI is active, JSON log records go to `~/.harness/logs/harness.log` instead of stderr so they never corrupt the frame.
+- **Not a terminal:** `--tui` without a tty on stdin and stdout fails with a message pointing at `--repl`; bare `harness` with piped stdin/stdout still prints the help.
 
 `/grind` and `/goal` deadlines are **monotonic** (`Instant::now() + duration`, set once at acceptance): model waits, retries, tool execution and checks all draw from the same budget. At expiry the harness stops scheduling, cancels the in-flight request, kills subprocesses, preserves state, and reports the partial result — it never makes another model call just to write a summary. Permission and safety rules remain hard limits; the timer does not override them. **Stuck conditions** for `/goal`: `max_repair_cycles` consecutive Coder attempts on the same task with no new diff and the same failing check; the verifier reports `blocked`/`unverified` with no configured check able to advance it; or a required credential/input is missing.
 
@@ -380,7 +395,7 @@ The activity view is a line-based stream: delegation briefs + acceptance criteri
 - **MCP over HTTP/SSE (`url` servers)** is not implemented in V1 (stdio only); such servers are listed and reported as unsupported.
 - **`fetch` tool** is policy-gated (network class, host-scoped `A`) but returns "not implemented in V1".
 - **Skills are instructions only** — no script execution runner.
-- **TUI** (full-screen) is deferred; the UX is line-oriented. Non-TTY `harness` without `--repl` prints the session summary and exits.
+- **TUI** targets Linux/glibc terminals (ANSI/VT100); there is no Windows build and the TUI assumes 8-bit clean UTF-8 output (wide/combining characters are counted as one cell). Non-TTY `harness` without `--repl` prints the help; non-TTY `harness` with `--repl` runs the line loop.
 - **One Coder task at a time per session**; concurrent sessions on the same project require confirmation.
 - **`context_limit` is only enforced with `protocol = "native"`** (`options.num_ctx`); OpenAI protocol ignores it (warning at config load).
 - **No HTTP client library** — all network I/O shells out to `curl`; outbound access requires curl.

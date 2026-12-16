@@ -90,8 +90,13 @@ fn run() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut rt = load_runtime()?;
 
-    // ---- flags-only invocation: `harness [--mode M] [--session N]` ------
+    // ---- bare invocation -------------------------------------------------
+    // On a terminal this opens the session in the full-screen TUI; piped or
+    // scripted invocation (`harness | …`, no TTY) keeps printing the help.
     if args.is_empty() {
+        if is_tty(0) && is_tty(1) {
+            return cmd_start(&mut rt, &[]);
+        }
         print_help();
         return Ok(());
     }
@@ -127,7 +132,8 @@ fn print_help() {
         "harness {VERSION} — terminal-first agentic coding harness
 
 USAGE:
-    harness [--mode auto|ask|non-destructive] [--session N] [--goal TEXT] [--repl] [--json]
+    harness [--mode auto|ask|non-destructive] [--session N] [--goal TEXT]
+            [--tui | --repl] [--json] [--yes]
     harness init                    Create ~/.harness layout (idempotent)
     harness config check            Validate config.toml and show a summary
     harness session new             Create a numbered session for the current directory
@@ -160,6 +166,12 @@ USAGE:
 ENVIRONMENT:
     HARNESS_HOME   Override ~/.harness (default: $HOME/.harness)
     HARNESS_LOG    error|warn|info|debug|trace (default: info; logs go to stderr)
+    NO_COLOR       Disable colours in the TUI
+
+SESSION UI:
+    On an interactive terminal `harness` opens the full-screen chat TUI
+    (scrollable transcript, input line with history, approval modal).
+    --repl keeps the plain line-oriented loop; --json emits JSON events.
 "
     );
 }
@@ -393,10 +405,15 @@ fn cmd_start(rt: &mut Runtime, args: &[String]) -> Result<()> {
     let mut goal: Option<String> = None;
     let mut yes = false;
     let mut repl_flag = false;
+    let mut tui_flag = false;
     let mut json_flag = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "--tui" => {
+                tui_flag = true;
+                i += 1;
+            }
             "--repl" => {
                 repl_flag = true;
                 i += 1;
@@ -439,6 +456,16 @@ fn cmd_start(rt: &mut Runtime, args: &[String]) -> Result<()> {
                 )))
             }
         }
+    }
+    if tui_flag && json_flag {
+        return Err(HarnessError::other(
+            "--tui and --json cannot be combined (use --repl --json for JSON events)",
+        ));
+    }
+    if tui_flag && (!is_tty(0) || !is_tty(1)) {
+        return Err(HarnessError::other(
+            "--tui needs an interactive terminal on stdin and stdout; use --repl for scripted input",
+        ));
     }
 
     let cfg = Config::load(&rt.paths.config_file(), &rt.env)?;
@@ -508,6 +535,69 @@ fn cmd_start(rt: &mut Runtime, args: &[String]) -> Result<()> {
         }
     };
 
+    let stdin_is_tty = is_tty(0);
+    // Full-screen TUI: explicitly with `--tui`, or by default on an
+    // interactive terminal (never with `--json`, and `--repl` opts out).
+    let want_tui = !json_flag
+        && (tui_flag || (!repl_flag && stdin_is_tty && is_tty(1)));
+    if want_tui {
+        // (stdin/stdout tty-ness is checked before the session is opened.)
+        // Keep the TUI frame intact: log records go to a file instead of
+        // stderr while the alternate screen is active.
+        let log_path = rt.paths.root.join("logs").join("harness.log");
+        let tui_log = Logger::new(rt.log.level(), harness::log::LogSink::File(log_path), rt.redactor.clone());
+        tui_log.info(
+            "cli.start",
+            vec![
+                ("session", Json::uint(meta.id as usize)),
+                ("mode", Json::str(meta.mode.key())),
+            ],
+        );
+        let agent_lines = tui_agent_lines(&cfg);
+        let mut state = harness::tui::TuiState::new(
+            VERSION,
+            meta.id,
+            &meta.project_root,
+            meta.mode.key(),
+            agent_lines,
+            goal.clone().or_else(|| meta.note.clone()).as_deref(),
+        );
+        let mut repl = Repl::new(
+            rt.paths.clone(),
+            rt.env.clone(),
+            rt.redactor.clone(),
+            cfg,
+            store.clone(),
+            meta.id,
+            std::path::PathBuf::from(&meta.project_root),
+            meta.mode,
+            goal.clone().or_else(|| meta.note.clone()),
+            ReplOptions {
+                auto_yes: yes,
+                json: false,
+                // The TUI renders its own header/input line; suppress the
+                // line-mode banner and `harness[n] >` prompt writes.
+                interactive: false,
+            },
+        );
+        let (events_tx, events_rx) = std::sync::mpsc::channel::<harness::tui::TuiEvent>();
+        let (cmd_tx, cmd_rx) = std::sync::mpsc::channel::<String>();
+        repl.set_tui_sink(events_tx.clone());
+        let worker_events = events_tx.clone();
+        let worker = std::thread::spawn(move || {
+            let mut out = harness::tui::TuiWriter::new(worker_events.clone());
+            let result = repl.run_from_channel(cmd_rx, &mut out);
+            let _ = worker_events.send(harness::tui::TuiEvent::Exited);
+            result
+        });
+        let result = harness::tui::run_tui(&mut state, events_rx, cmd_tx);
+        // If the TUI stopped (e.g. its input closed) the worker may still be
+        // winding down; the `/quit` sent by run_tui unblocks it.
+        let _ = worker.join();
+        let _ = locks::release(&rt.paths, std::path::Path::new(&meta.project_root), meta.id);
+        return result.map(|_| ());
+    }
+
     print_session_open_summary(rt, &cfg, &store, &meta);
     rt.log.info(
         "cli.start",
@@ -518,7 +608,6 @@ fn cmd_start(rt: &mut Runtime, args: &[String]) -> Result<()> {
     );
     // Enter the interactive line-oriented session loop when attached to a
     // terminal (or when `--repl` is passed explicitly, e.g. piped tests).
-    let stdin_is_tty = is_tty(0);
     if stdin_is_tty || repl_flag {
         let mut repl = Repl::new(
             rt.paths.clone(),
@@ -621,6 +710,26 @@ fn acquire_project_lock(rt: &Runtime, project_root: &std::path::Path, session: u
     }
     locks::acquire(&rt.paths, project_root, session)?;
     Ok(())
+}
+
+/// Compact agent summary lines for the TUI header block.
+fn tui_agent_lines(cfg: &Config) -> Vec<String> {
+    Role::ALL
+        .iter()
+        .map(|role| {
+            let a = cfg.agent(*role);
+            format!(
+                "agent {:<7}: {} ({})",
+                role.key(),
+                if a.effective_enabled() {
+                    "enabled"
+                } else {
+                    "not configured"
+                },
+                a.model.as_deref().unwrap_or("-")
+            )
+        })
+        .collect()
 }
 
 /// Summary shown when a session is opened (resume context, Phase 3).
